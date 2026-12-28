@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { estimateTokens } from '../util/tokens.js';
 import { redact } from '../util/redact.js';
-import { combinedPrompt, sseData, userPrompt, withTimeout } from './common.js';
+import { combinedPrompt, fetchRetryDropped, sseData, userPrompt, withTimeout } from './common.js';
 import { classifyError, looksLikeLimitMessage, parseRetryAt, RuntimeError, toRuntimeError } from './errors.js';
 import { argsSummary, executeTool, toolDefinitions } from '../tools/workspace.js';
 import type { RuntimeConfig } from '../config.js';
@@ -41,7 +41,7 @@ export class AnthropicApiRuntime implements Runtime {
     system.push({ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } });
     let res: Response;
     try {
-      res = await fetch(`${(this.cfg.baseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '')}/v1/messages`, {
+      res = await fetchRetryDropped(`${(this.cfg.baseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '')}/v1/messages`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
         body: JSON.stringify({
@@ -52,7 +52,7 @@ export class AnthropicApiRuntime implements Runtime {
           stream: true,
         }),
         signal: withTimeout(hooks.signal, req.timeoutMs),
-      });
+      }, (why) => hooks.onActivity?.(`↻ Anthropic API đóng kết nối trước khi trả lời (${why}) — gửi lại một lần`));
     } catch (e) {
       if (hooks.signal?.aborted) throw e;
       throw toRuntimeError(e);
@@ -187,6 +187,8 @@ interface StreamTurn {
   events: number;
   /** Số ký tự "suy nghĩ" (delta.reasoning / reasoning_content) — model suy nghĩ mà không trả lời thì nhắc viết câu trả lời. */
   reasoning: number;
+  /** Kết nối bị đóng trước khi có phản hồi và đã gửi lại một lần (mã lỗi lần đầu). */
+  reconnected?: string;
 }
 
 type ChatMsg = Record<string, unknown> & { role: string };
@@ -272,8 +274,9 @@ export class OpenAiApiRuntime implements Runtime {
     const stalled = () => new RuntimeError(`${this.base()}: luồng trả lời không có dữ liệu trong ${Math.round(idleMs / 1000)} giây (treo)`, 'timeout');
     kick();
     let res: Response;
+    let reconnected: string | undefined;
     try {
-      res = await fetch(`${this.base()}/chat/completions`, {
+      res = await fetchRetryDropped(`${this.base()}/chat/completions`, {
         method: 'POST',
         headers: this.headers(gatewayHeaders(this.cfg, req)),
         body: JSON.stringify({
@@ -286,6 +289,9 @@ export class OpenAiApiRuntime implements Runtime {
           ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
         }),
         signal: AbortSignal.any([withTimeout(hooks.signal, req.timeoutMs), idle.signal]),
+      }, (why) => {
+        reconnected = why;
+        hooks.onActivity?.(`↻ ${this.base()} đóng kết nối trước khi trả lời (${why}) — gửi lại một lần`);
       });
     } catch (e) {
       if (idleTimer) clearTimeout(idleTimer);
@@ -299,7 +305,7 @@ export class OpenAiApiRuntime implements Runtime {
       const body = (await res.text()).slice(0, 600);
       throw new RuntimeError(`${this.base()} ${res.status}: ${body}`, classifyError(res.status, body), res.status, parseRetryAt(res.headers, body));
     }
-    const t: StreamTurn = { text: '', toolCalls: [], input: 0, output: 0, cached: 0, cacheWrite: 0, events: 0, reasoning: 0 };
+    const t: StreamTurn = { text: '', toolCalls: [], input: 0, output: 0, cached: 0, cacheWrite: 0, events: 0, reasoning: 0, reconnected };
     const calls = new Map<number, { id: string; name: string; args: string }>();
     try {
       for await (const data of sseData(res, kick)) {
@@ -452,6 +458,7 @@ export class OpenAiApiRuntime implements Runtime {
         }
         t = retried;
       }
+      if (t.reconnected) diag.push(`lượt ${turns}: kết nối bị đóng trước khi có phản hồi (${t.reconnected}) — đã gửi lại`);
       usage.input += t.input;
       usage.output += t.output;
       usage.cached += t.cached;
