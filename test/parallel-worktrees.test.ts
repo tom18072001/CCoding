@@ -378,6 +378,23 @@ test('isWorktreeOf: thư mục con của repo khác (worktree gỡ dở) không 
   }
 });
 
+test('isWorktreeOf: tên ngắn 8.3 của Windows (vd. TEMP = C:\\Users\\RUNNER~1\\… trên GitHub Actions) vẫn là cùng worktree', { skip: process.platform !== 'win32' }, async (t) => {
+  const { isWorktreeOf } = await import('../src/git.js');
+  const repo = initRepo();
+  const wt = `${repo}-thu-muc-ten-dai`;
+  try {
+    gitc(repo, 'worktree', 'add', '-q', '-b', 'nhanh-ten-dai', wt);
+    const r = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${wt}") do @echo %~sI"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
+    const short = (r.stdout ?? '').trim();
+    if (r.status !== 0 || !short || short.toLowerCase() === wt.toLowerCase()) return t.skip('ổ đĩa không tạo tên ngắn 8.3');
+    assert.ok(isWorktreeOf(short, repo), `tên ngắn ${short}`);
+    assert.ok(isWorktreeOf(wt, repo), 'tên dài');
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('phụ thuộc mới cài trong worktree con rồi gộp → chạy lại lệnh chuẩn bị ở worktree nhiệm vụ trước khi kiểm tra; báo cáo ghi đúng commit', async () => {
   const plan: Plan = [
     { id: 'S1', title: 'Thêm thư viện', assignee: 'backend-dev', dependsOn: [] },
