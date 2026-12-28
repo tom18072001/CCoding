@@ -93,6 +93,8 @@ function app(url: string, dataDir: string, parallelWorktrees = true, resolveRoun
     models: { fake: { opus: ['m-ok'], sonnet: ['m-ok'], haiku: ['m-ok'] } },
     tools: { ...base.tools, serializeWriters: true, parallelWorktrees, repoMap: false, ...(resolveRounds !== undefined ? { resolveRounds } : {}) },
     herdr: { ...base.herdr, notify: false, agentPanes: false },
+    // kịch bản về worktree, không về bộ đệm: agent giả chỉ ghi tệp, không chạy lệnh kiểm tra → tắt kiểm tra máy của bộ đệm
+    buffersDir: path.join(dataDir, 'no-buffers'),
   });
 }
 

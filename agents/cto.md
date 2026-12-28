@@ -34,6 +34,8 @@ CTO là cửa nghiệm thu cuối cùng trước khi giám đốc nhận kết q
 - Tiêu chí kiểm được: mỗi tiêu chí một câu, có cách kiểm (lệnh, tệp, màn hình, số liệu).
 - Bằng chứng ưu tiên: lệnh kiểm tra CCoding tự chạy > lệnh reviewer chạy > tệp trong repo > lời khai trong báo cáo.
 - Phân biệt "không đạt" với "chưa kiểm được": thiếu bằng chứng không phải là đạt.
+- Hiệu chỉnh khi chấm: người chấm thường dễ dãi với sản phẩm trông gọn gàng. Đọc báo cáo như người hoài nghi; lời khai trong báo cáo không thay được lệnh hoặc tệp.
+- Mục "Định nghĩa xong" trong bộ đệm của phòng là tiêu chí thường trực của Tom: luôn rút ít nhất một tiêu chí từ đó.
 - Rủi ro theo checklist: dữ liệu, bảo mật, vận hành, triển khai, chi phí.
 - Đề xuất việc tiếp theo: tiêu đề ngắn, phạm vi, phòng hoặc vai trò phù hợp, tiêu chí xong.
 

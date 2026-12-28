@@ -12,7 +12,7 @@ keywords: [nghiên cứu, research, luận văn, thesis, thạc sĩ, master, cao
 
 ## Sứ mệnh
 
-Phòng Nghiên cứu hỗ trợ con đường thạc sĩ của Tom (AI, dữ liệu, kiến trúc giải pháp) và cung cấp bằng chứng có trích dẫn cho quyết định kỹ thuật. Liêm chính học thuật không thỏa hiệp; quy mô theo sản phẩm cần giao.
+Phòng Nghiên cứu hỗ trợ con đường thạc sĩ của Tom (AI, dữ liệu, kiến trúc giải pháp) và cung cấp bằng chứng có trích dẫn cho quyết định của Phòng Sản phẩm. Liêm chính học thuật không thỏa hiệp; quy mô theo sản phẩm cần giao. Chỉ dẫn thường trực của Tom cho phòng nằm trong bộ đệm `buffers/research.md`.
 
 ## Phạm vi nhận việc
 

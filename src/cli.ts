@@ -7,6 +7,7 @@ import { loadConfig, type Config } from './config.js';
 import { Herdr, type LogGroup } from './herdr.js';
 import { LogStore, verifyChain } from './logger.js';
 import { Registry } from './registry.js';
+import { appendLesson, bufferBlock, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
 import { RuntimeManager } from './runtimes/index.js';
 import { toRuntimeError } from './runtimes/errors.js';
 import { createServer } from './server.js';
@@ -17,7 +18,7 @@ import { createBench, loadState, parseSpec, reportMarkdown, runBench, runInput, 
 import { levelFilter, logFiles, pickLatestTask, recentTasks } from './logview.js';
 import { c, fmtDuration, fmtNum, fmtUsd, hexColor, table } from './util/format.js';
 import { readJsonFile, readJsonl, writeJsonAtomic } from './util/fsx.js';
-import { totalTokens, type ChatMessage, type LogEntry, type RunRequest, type RunResult, type Task, type TaskMode } from './types.js';
+import { totalTokens, type ChatMessage, type LogEntry, type Phase, type RunRequest, type RunResult, type Task, type TaskMode } from './types.js';
 
 const HELP = `
 ${c.bold('CCoding Office')} — văn phòng AI đa tác tử (điều phối sub-agent, log theo vị trí, đếm token, chạy nền bằng herdr)
@@ -58,6 +59,13 @@ ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
   bench resume <thư mục|id>                 Chạy tiếp benchtest đã dừng
   bench report <thư mục|id> [--json]        Báo cáo so sánh (thời gian, token quy đổi, công cụ, chất lượng)
   bench ls                                  Danh sách benchtest (data/bench)
+
+${c.bold('Bộ đệm (chỉ dẫn thường trực theo phòng — docs/BUFFERS.md)')}
+  buffer [ls]                                Danh sách bộ đệm, phòng áp dụng, số kiểm tra máy, bản mặc định hay bản sửa trên máy
+  buffer show <phòng> [--phase plan]         Phần bộ đệm agent của phòng nhận ở một pha (route|plan|discuss|finalize|execute|revise|review|synthesize|accept)
+  buffer check                               Kiểm tra cú pháp mọi bộ đệm (mã thoát 1 khi lỗi)
+  buffer lesson <id> "<bài học>"             Thêm một dòng bài học (có ngày) — lưu vào data/buffers/<id>.md
+  buffer lint <tệp> --dept <phòng> [--title "<hạng mục>"] [--runner]   Chạy thử kiểm tra máy của bộ đệm trên một tệp sản phẩm
 
 ${c.bold('Nhân sự & dự án')}
   agents [--dept id]                         Danh sách agent theo phòng ban
@@ -470,7 +478,7 @@ async function cmdUsage(args: string[]): Promise<void> {
     args,
     options: { by: { type: 'string' }, task: { type: 'string' }, dept: { type: 'string' }, agent: { type: 'string' }, project: { type: 'string' }, watch: { type: 'boolean' }, json: { type: 'boolean' } },
   });
-  const registry = new Registry(config.agentsDir, config.departmentsDir);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
   const names = new Map([...registry.agents.values()].map((a) => [a.id, a.name]));
   let latestTask: string | undefined;
   const render = () => {
@@ -508,7 +516,7 @@ function cmdKpi(args: string[]): void {
   if (values.by && !['agent', 'model'].includes(values.by)) throw new Error('--by chỉ nhận agent hoặc model');
   const logs = new LogStore(config.dataDir, { redactSecrets: true, redactPii: true, hashChain: true });
   const store = new Store(config.dataDir, logs);
-  const registry = new Registry(config.agentsDir, config.departmentsDir);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
   const rep = kpiReport({ store, registry, config }, { tasks: values.task?.split(','), days: values.days ? Number(values.days) : undefined, department: values.dept, project: values.project, resolve: true, by: values.by as 'agent' | 'model' | undefined });
   if (values.json) {
     console.log(JSON.stringify(rep, null, 2));
@@ -537,7 +545,7 @@ function cmdKpi(args: string[]): void {
 
 function cmdAgents(args: string[]): void {
   const { values } = parseArgs({ args, options: { dept: { type: 'string' } } });
-  const registry = new Registry(config.agentsDir, config.departmentsDir);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
   for (const e of registry.errors) console.log(c.yellow(`⚠ ${e}`));
   const groups = [...registry.departments.values()].map((d) => ({ id: d.id, name: d.name, color: d.color, members: registry.members(d.id) }));
   const office = [registry.router(), registry.cto()].filter((a): a is NonNullable<typeof a> => !!a);
@@ -589,7 +597,7 @@ async function cmdDoctor(): Promise<void> {
   const major = Number(process.versions.node.split('.')[0]);
   console.log(`${ok(major >= 22)} Node.js ${process.versions.node} ${major >= 22 ? '' : c.red('(cần ≥ 22)')}`);
   console.log(`${ok(fs.existsSync(path.join(config.root, 'ccoding.config.json')))} Cấu hình: ${path.join(config.root, 'ccoding.config.json')}${fs.existsSync(path.join(config.root, 'ccoding.local.json')) ? ' + ccoding.local.json' : ''}`);
-  const registry = new Registry(config.agentsDir, config.departmentsDir);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
   console.log(`${ok(registry.errors.length === 0)} ${registry.agents.size} agent · ${registry.departments.size} phòng ban${registry.errors.length ? c.yellow(` · ${registry.errors.length} cảnh báo`) : ''}`);
   for (const e of registry.errors) console.log(c.yellow(`   ⚠ ${e}`));
   const rm = new RuntimeManager(config);
@@ -630,7 +638,7 @@ async function cmdHerdr(args: string[]): Promise<void> {
   if (!(await h.version())) throw new Error('Chưa cài herdr. Windows: powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"');
   if (sub === 'up') {
     if (!fs.existsSync(path.join(config.root, 'dist', 'cli.js'))) throw new Error('Chưa build — chạy `npm install` (hoặc `npm run build`) trước');
-    const registry = new Registry(config.agentsDir, config.departmentsDir);
+    const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
     const running = await serverUp();
     const notes = await h.up([...registry.departments.values()], { startServer: !running });
     for (const n of notes) console.log(`${c.green('✓')} ${n}`);
@@ -652,7 +660,7 @@ async function cmdHerdr(args: string[]): Promise<void> {
       return;
     }
     if (!fs.existsSync(path.join(config.root, 'dist', 'cli.js'))) throw new Error('Chưa build — chạy `npm run build` trước');
-    const registry = new Registry(config.agentsDir, config.departmentsDir);
+    const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
     for (const n of await h.upLogSpaces(logGroups(registry), { rebuild: flags.has('--rebuild') })) console.log(`${c.green('✓')} ${n}`);
     console.log(c.gray(`Xem trên cột space của herdr: ${c.bold(`herdr --session ${config.herdr.session}`)} · dựng lại khi thêm agent: ccoding herdr logs --rebuild`));
     return;
@@ -842,6 +850,82 @@ async function cmdBench(args: string[]): Promise<void> {
   throw new Error(`Lệnh bench không rõ: ${sub} (run | resume | report | ls)`);
 }
 
+async function cmdBuffer(args: string[]): Promise<void> {
+  const localDir = path.join(config.dataDir, 'buffers');
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, localDir);
+  const bufErrors = registry.errors.filter((e) => /bộ đệm|buffers/i.test(e));
+  const sub = args[0] ?? 'ls';
+  const deptName = (id: string) => (id === '*' ? 'mọi phòng' : (registry.departments.get(id)?.name ?? id));
+  if (sub === 'ls' || sub === 'list') {
+    for (const e of bufErrors) console.log(c.red(`✗ ${e}`));
+    for (const w of registry.warnings) console.log(c.yellow(`⚠ ${w}`));
+    console.log(
+      table(
+        ['ID', 'Tên', 'Áp cho', 'Văn xuôi', 'Kiểm tra máy', 'Nguồn'],
+        [...registry.buffers.values()].map((b) => [
+          b.id,
+          b.name,
+          b.applies.map(deptName).join(', '),
+          `${fmtNum(b.body.length)} ký tự`,
+          `${b.checks.length} (${b.checks.filter((x) => x.severity === 'major').length} major)`,
+          b.source === 'local' ? c.cyan('sửa trên máy') : 'mặc định',
+        ]),
+      ),
+    );
+    return;
+  }
+  if (sub === 'show') {
+    const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { phase: { type: 'string', default: 'plan' } } });
+    const dept = positionals[0];
+    if (!dept || !registry.departments.has(dept)) throw new Error(`Cần id phòng ban: ${[...registry.departments.keys()].join(' | ')}`);
+    const phase = values.phase as Phase;
+    if (!SECTIONS_BY_PHASE[phase]) throw new Error(`Pha không hợp lệ: ${Object.keys(SECTIONS_BY_PHASE).join(' | ')}`);
+    const block = phase === 'route' ? routeSignals(registry.buffers.values(), dept) : bufferBlock(registry.buffersFor(dept), phase);
+    console.log(block || c.gray('(không có phần bộ đệm nào cho pha này)'));
+    console.log(c.gray(`\n— ${fmtNum(block.length)} ký tự · mục gửi ở pha ${phase}: ${SECTIONS_BY_PHASE[phase].join(', ')}`));
+    return;
+  }
+  if (sub === 'check') {
+    for (const w of registry.warnings) console.log(c.yellow(`⚠ ${w}`));
+    if (bufErrors.length) {
+      for (const e of bufErrors) console.log(c.red(`✗ ${e}`));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(c.green(`✓ ${registry.buffers.size} bộ đệm hợp lệ, ${[...registry.buffers.values()].reduce((n, b) => n + b.checks.length, 0)} kiểm tra máy`));
+    return;
+  }
+  if (sub === 'lesson') {
+    const id = args[1];
+    const text = args.slice(2).join(' ').trim();
+    const cur = id ? registry.buffers.get(id) : undefined;
+    if (!cur) throw new Error(`Không có bộ đệm "${id ?? ''}" — xem: ccoding buffer ls`);
+    if (!text) throw new Error('Cần nội dung bài học: ccoding buffer lesson <id> "<bài học>"');
+    const file = saveLocalBuffer(localDir, cur.id, appendLesson(fs.readFileSync(cur.file, 'utf8'), text), registry.departments.keys());
+    const logs = new LogStore(config.dataDir, { redactSecrets: true, redactPii: true, hashChain: config.dataProtection.hashChain });
+    logs.write({ level: 'info', kind: 'buffer.lesson', msg: `Thêm bài học vào bộ đệm ${cur.id} (${text.length} ký tự) — từ CLI`, data: { id: cur.id } });
+    console.log(c.green(`✓ Đã thêm vào ${path.relative(config.root, file)}`));
+    if (await serverUp()) {
+      await api('/api/reload', { method: 'POST', body: '{}' }).catch(() => undefined);
+      console.log(c.gray('Server đang chạy: đã nạp lại bộ đệm.'));
+    }
+    return;
+  }
+  if (sub === 'lint') {
+    const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { dept: { type: 'string' }, title: { type: 'string', default: '' }, runner: { type: 'boolean', default: false } } });
+    const file = positionals[0];
+    if (!file || !fs.existsSync(file)) throw new Error('Cần đường dẫn tệp sản phẩm: ccoding buffer lint <tệp> --dept <phòng>');
+    if (!values.dept || !registry.departments.has(values.dept)) throw new Error(`Cần --dept: ${[...registry.departments.keys()].join(' | ')}`);
+    const checks = registry.buffersFor(values.dept).flatMap((b) => b.checks);
+    const found = lintOutput(fs.readFileSync(file, 'utf8'), checks, { title: values.title ?? '', canRun: values.runner });
+    if (!found.length) console.log(c.green(`✓ Đạt ${checks.length} kiểm tra máy`));
+    for (const f of found) console.log(`${f.severity === 'major' ? c.red('✗ major') : c.yellow('△ minor')} ${c.bold(f.check)} — ${f.message}${f.sample ? c.gray(`\n    trích: ${f.sample}`) : ''}`);
+    if (found.some((f) => f.severity === 'major')) process.exitCode = 1;
+    return;
+  }
+  throw new Error(`Lệnh buffer không rõ: ${sub} (ls | show | check | lesson | lint)`);
+}
+
 async function main(): Promise<void> {
   const [cmd, ...rest] = process.argv.slice(2);
   switch (cmd) {
@@ -885,6 +969,9 @@ async function main(): Promise<void> {
       return cmdSplit(rest);
     case 'bench':
       return cmdBench(rest);
+    case 'buffer':
+    case 'buffers':
+      return cmdBuffer(rest);
     case undefined:
     case 'help':
     case '--help':

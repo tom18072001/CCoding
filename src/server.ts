@@ -16,6 +16,7 @@ import { listArtifacts } from './artifacts.js';
 import { describeSchedule, RoutineError } from './routines.js';
 import { verifyChainStream } from './logger.js';
 import { deniedReason } from './tools/workspace.js';
+import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, removeLocalBuffer, saveLocalBuffer, SECTIONS_BY_PHASE, type BufferDef } from './buffers.js';
 import type { BudgetMode, Classification, LogEntry, Phase, ProjectDef, TaskMode, ToolAccess } from './types.js';
 import type { UsageDim } from './usage.js';
 
@@ -123,6 +124,21 @@ export function snapshot(app: App) {
       byDay: usage.summary('day').sort((a, b) => a.key.localeCompare(b.key)).slice(-30),
     },
     registryErrors: registry.errors,
+    buffers: [...registry.buffers.values()].map(bufferMeta),
+  };
+}
+
+/** Thông tin tóm tắt của một bộ đệm cho giao diện (không gồm đường dẫn tệp trên máy). */
+function bufferMeta(b: BufferDef) {
+  return {
+    id: b.id,
+    name: b.name,
+    applies: b.applies,
+    updated: b.updated,
+    source: b.source,
+    hasDefault: b.source === 'repo' || !!b.repoFile,
+    chars: b.body.length,
+    checks: b.checks.map((c) => ({ id: c.id, label: c.label, severity: c.severity, runners: c.runners, unlessVerified: c.unlessVerified, when: c.when, kind: c.require ? 'require' : c.forbid ? 'forbid' : 'each' })),
   };
 }
 
@@ -741,6 +757,66 @@ export function createServer(app: App): http.Server {
           throw e;
         }
       }
+    }
+
+    // ── 🧠 Bộ đệm: chỉ dẫn thường trực theo phòng (bản mặc định trong repo, bản sửa trên máy trong data/buffers) ──
+    const localBuffers = registry.localBuffersDir ?? path.join(config.dataDir, 'buffers');
+    const bufferSaved = (id: string, kind: string, msg: string) => {
+      registry.reload();
+      const b = registry.buffers.get(id);
+      logs.write({ level: 'info', kind, msg, data: { id, chars: b?.body.length ?? 0, checks: b?.checks.length ?? 0 } });
+      return b;
+    };
+    if (p === '/api/buffers' && req.method === 'GET') {
+      return send(res, 200, {
+        buffers: [...registry.buffers.values()].map((b) => ({ ...bufferMeta(b), text: fs.readFileSync(b.file, 'utf8') })),
+        phases: SECTIONS_BY_PHASE,
+        limits: BUFFER_MAX_CHARS,
+        warnings: registry.warnings,
+        errors: registry.errors.filter((e) => /bộ đệm|buffers/i.test(e)),
+      });
+    }
+    if (p === '/api/buffers/preview' && req.method === 'GET') {
+      const phase = (q('phase') ?? 'plan') as Phase;
+      if (!SECTIONS_BY_PHASE[phase]) throw new HttpError(400, 'Pha không hợp lệ');
+      const dept = q('dept') || undefined;
+      if (dept && !registry.departments.has(dept)) throw new HttpError(400, 'Phòng ban không tồn tại');
+      const block = bufferBlock(registry.buffersFor(dept), phase);
+      return send(res, 200, { phase, dept, chars: block.length, limit: BUFFER_MAX_CHARS[phase], text: block });
+    }
+    if ((mm = m(/^\/api\/buffers\/([a-z0-9-]{1,41})$/)) && (req.method === 'POST' || req.method === 'PUT')) {
+      const id = mm[1];
+      const b = await readBody(req);
+      try {
+        saveLocalBuffer(localBuffers, id, String(b.text ?? ''), registry.departments.keys());
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      const saved = bufferSaved(id, 'buffer.update', `Lưu bộ đệm ${id}`);
+      return send(res, 200, saved ? bufferMeta(saved) : { id });
+    }
+    if ((mm = m(/^\/api\/buffers\/([a-z0-9-]{1,41})\/lessons$/)) && req.method === 'POST') {
+      const cur = registry.buffers.get(mm[1]);
+      if (!cur) throw new HttpError(404, 'Không có bộ đệm');
+      const b = await readBody(req);
+      const lesson = String(b.text ?? '').replace(/\s+/g, ' ').trim();
+      if (!lesson) throw new HttpError(400, 'Cần nội dung bài học');
+      if (lesson.length > 500) throw new HttpError(400, 'Bài học tối đa 500 ký tự — viết gọn, một ý một dòng');
+      try {
+        saveLocalBuffer(localBuffers, cur.id, appendLesson(fs.readFileSync(cur.file, 'utf8'), lesson), registry.departments.keys());
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      const saved = bufferSaved(cur.id, 'buffer.lesson', `Thêm bài học vào bộ đệm ${cur.id} (${lesson.length} ký tự)`);
+      return send(res, 201, saved ? bufferMeta(saved) : { id: cur.id });
+    }
+    if ((mm = m(/^\/api\/buffers\/([a-z0-9-]{1,41})\/local$/)) && req.method === 'DELETE') {
+      const cur = registry.buffers.get(mm[1]);
+      if (!cur || cur.source !== 'local') throw new HttpError(404, 'Bộ đệm không có bản sửa trên máy');
+      if (!cur.repoFile) throw new HttpError(400, 'Bộ đệm này chỉ có trên máy (không có bản mặc định) — xóa tệp trong data/buffers nếu muốn bỏ');
+      removeLocalBuffer(localBuffers, cur.id);
+      bufferSaved(cur.id, 'buffer.reset', `Khôi phục bộ đệm ${cur.id} về bản mặc định`);
+      return send(res, 200, { ok: true });
     }
 
     if (p === '/api/reload' && req.method === 'POST') {

@@ -4,12 +4,13 @@
 
 | Thành phần | File | Vai trò |
 |---|---|---|
-| CLI | `src/cli.ts` | `serve`, `task`, `status`, `show`, `cancel`, `pause`, `resume`, `split`, `logs`, `usage`, `kpi`, `agents`, `project`, `bench`, `doctor`, `herdr`, `agent-exec` — nhận mã ngắn `CC-12` hoặc id đầy đủ |
+| CLI | `src/cli.ts` | `serve`, `task`, `status`, `show`, `cancel`, `pause`, `resume`, `split`, `logs`, `usage`, `kpi`, `agents`, `project`, `buffer`, `bench`, `doctor`, `herdr`, `agent-exec` — nhận mã ngắn `CC-12` hoặc id đầy đủ |
 | Server | `src/server.ts` | REST + Server-Sent Events, phục vụ giao diện `public/`; chỉ nghe 127.0.0.1, chống CSRF/DNS-rebinding; `/api/tasks/CC-12/…` được đổi sang id thật |
 | Orchestrator | `src/orchestrator.ts` | Hàng đợi nhiệm vụ, định tuyến, vòng đời phòng ban, cổng duyệt kế hoạch, CTO nghiệm thu, khóa theo agent, ngân sách token, tạm dừng/tiếp tục, tách việc, hủy, cảnh báo |
 | Prompt | `src/prompts.ts` | Ghép hồ sơ vị trí (agent.md) + bối cảnh + yêu cầu từng pha |
+| Bộ đệm | `src/buffers.ts`, `buffers/*.md` | Chỉ dẫn thường trực của giám đốc theo phòng: chọn mục theo pha đặt đầu bối cảnh (tiền tố cache ổn định), kiểm tra máy chạy trên sản phẩm trước review — lỗi major buộc sửa; bản sửa trên máy ở `data/buffers/` — xem `docs/BUFFERS.md` |
 | Planner | `src/planner.ts` | Đọc JSON kế hoạch/review/định tuyến/nghiệm thu của LLM, sửa lỗi phổ biến, DAG phụ thuộc, lập lịch |
-| Registry | `src/registry.ts` | Nạp `agents/**/*.md`, `departments/*.md`; vai trò `orchestrator`, `cto`, `lead`, `reviewer`, thành viên |
+| Registry | `src/registry.ts` | Nạp `agents/**/*.md`, `departments/*.md`, `buffers/*.md` (+ `data/buffers/`); vai trò `orchestrator`, `cto`, `lead`, `reviewer`, thành viên |
 | Runtimes | `src/runtimes/*` | `claude-cli`, `codex-cli`, `kimi-cli`, `anthropic-api`, `openai-api` (Bifrost, Ollama, 9router…), `mock`; chuỗi model dự phòng, hạn mức |
 | Công cụ agent | `src/tools/*` | Đọc/ghi/tìm tệp, chạy lệnh trong workspace (`workspace.ts`), chính sách lệnh (`shell-policy.ts`), hook PreToolUse cho Claude Code (`claude-guard.ts`), tra cứu web/OpenAlex (`web.ts`) |
 | Git | `src/git.ts`, `src/diff.ts`, `src/ship.ts` | Worktree + nhánh riêng mỗi nhiệm vụ/hạng mục; diff cho giao diện; "Sẵn sàng gộp" (kiểm, đẩy nhánh, fast-forward — không `--force`) |
@@ -69,7 +70,7 @@ sequenceDiagram
   end
 ```
 
-- **Liên phòng**: Phòng Nghiên cứu chạy đủ vòng đời trước; báo cáo của phòng này trở thành "kết quả từ phòng trước" trong prompt của Phòng Phát triển. CTO nghiệm thu một lần sau khi mọi phòng tổng hợp xong.
+- **Liên phòng**: Phòng Nghiên cứu chạy đủ vòng đời trước; báo cáo của phòng này trở thành "kết quả từ phòng trước" trong prompt của Phòng Sản phẩm. CTO nghiệm thu một lần sau khi mọi phòng tổng hợp xong.
 - **Theo dự án**: dự án quy định phòng mặc định (`auto`/`dev`/`research`/`joint`), workspace (repo git → worktree + nhánh `ccoding/<task>`), nhánh xuất phát, lệnh chuẩn bị/kiểm tra, runtime, phân loại dữ liệu, danh sách agent tham gia, model riêng từng agent, ngân sách token, duyệt kế hoạch.
 - **Giao riêng** (`mode: "agent"`): một agent làm luôn — bỏ định tuyến, lập kế hoạch, họp và CTO nghiệm thu; reviewer của phòng vẫn review.
 - **Checkpoint**: mỗi pha lưu vào `task.json`; server khởi động lại giữa chừng → nhiệm vụ "tạm dừng — bị gián đoạn", bấm Tiếp tục để chạy từ chỗ đã xong. `resume` nhận `from: "review" | "synthesize" | "accept"` và `rerun: ["S1"] | "all"`.

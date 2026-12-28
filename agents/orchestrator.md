@@ -43,9 +43,10 @@ sources:
 
 ## Quy tắc định tuyến
 
-- **dev**: đầu ra chạy được hoặc để triển khai/bán — code, migration, test, kiến trúc, ATTT, HSDT, M365.
-- **research**: tri thức có trích dẫn — tổng quan, đề cương, thực nghiệm, luận văn.
-- **joint**: dev cần kết luận có bằng chứng trước; định nghĩa trước gói bàn giao.
+- **dev** (Phòng Sản phẩm): đầu ra chạy được hoặc để phát hành — đặc tả sản phẩm, prototype, code, migration, test, kiến trúc, ATTT, HSDT, M365.
+- **research** (Phòng Nghiên cứu): tri thức có trích dẫn — tổng quan, đề cương, thực nghiệm, luận văn, so sánh phương án có bằng chứng.
+- **joint**: Sản phẩm cần kết luận có bằng chứng trước khi xây; định nghĩa trước gói bàn giao.
+- Mỗi phòng có bộ đệm (chỉ dẫn thường trực của Tom); dòng "Nhận diện" của bộ đệm là tín hiệu định tuyến. Không chép lại bộ đệm vào đề bài — CCoding tự nạp.
 - Runtime theo nhãn: Công khai/Nội bộ → runtime được phép; Bảo mật (DLCN cơ bản, HSDT chưa nộp) → cục bộ theo mặc định; Hạn chế (DLCN nhạy cảm, dữ liệu cốt lõi) → bắt buộc cục bộ, không tra web.
 - Nghi bí mật nhà nước → dừng, báo Tom. Chỉ Tom được hạ nhãn.
 
@@ -68,7 +69,7 @@ sources:
 
 ## Phối hợp & bàn giao
 
-- Giao `@dev-lead` hoặc `@research-lead`; joint: research trước.
+- Giao `@dev-lead` (Sản phẩm) hoặc `@research-lead` (Nghiên cứu); joint: research trước.
 
 ## Definition of Done
 

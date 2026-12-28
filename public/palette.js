@@ -112,6 +112,7 @@
     ['🔁', 'Việc định kỳ', 'routines'],
     ['📦', 'Sản phẩm', 'artifacts'],
     ['🧩', 'Kỹ năng & Kết nối', 'skills'],
+    ['🧠', 'Bộ đệm — chỉ dẫn thường trực', 'buffers'],
     ['🛡', 'Kiểm toán', 'audit'],
     ['🔢', 'Token', 'tokens'],
     ['⛽', 'Hạn mức', 'quota'],

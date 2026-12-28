@@ -13,7 +13,7 @@
       .filter((a) => a.role !== 'router')
       .map((a) => `<option value="agent:${esc(a.id)}">${esc(a.name)} · ${esc(C.deptShort(a.department))}</option>`)
       .join('');
-    return `<option value="auto">Tự động (điều phối chọn phòng)</option><option value="joint">Liên phòng (Nghiên cứu → Phát triển)</option>${depts ? `<optgroup label="Phòng ban">${depts}</optgroup>` : ''}${agents ? `<optgroup label="Agent">${agents}</optgroup>` : ''}`;
+    return `<option value="auto">Tự động (điều phối chọn phòng)</option><option value="joint">Liên phòng (Nghiên cứu → Sản phẩm)</option>${depts ? `<optgroup label="Phòng ban">${depts}</optgroup>` : ''}${agents ? `<optgroup label="Agent">${agents}</optgroup>` : ''}`;
   }
   function projects() {
     return `<option value="">Không thuộc dự án</option>${C.S.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(C.CLS_VI[p.classification] || p.classification)}</option>`).join('')}`;

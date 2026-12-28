@@ -7,11 +7,12 @@
 ## Tính năng
 
 - **2 phòng ban, 20 nhân sự** (mỗi người một `agent.md` riêng, viết dựa trên skill của Tom + kinh nghiệm cộng đồng):
-  - 🔵 **Phòng Phát triển Dự án** (công việc): Trưởng phòng, Kiến trúc sư giải pháp, Senior Software Engineer, Backend, Frontend, Data Engineer (ELK), DevOps/SRE, ATTT & Bảo vệ dữ liệu, Business Analyst, Pre-sales & HSDT, Technical Writer, QA.
+  - 🔵 **Phòng Sản phẩm** (id `dev` — xây sản phẩm, vẫn nhận việc dự án): Trưởng phòng, Kiến trúc sư giải pháp, Senior Software Engineer, Backend, Frontend, Data Engineer (ELK), DevOps/SRE, ATTT & Bảo vệ dữ liệu, Business Analyst, Pre-sales & HSDT, Technical Writer, QA.
   - 🟣 **Phòng Nghiên cứu** (học thuật): Trưởng phòng (PI), Literature Researcher, Data Scientist, Methodologist, Academic Writer, Peer Reviewer.
   - 🔴 **Điều phối viên** định tuyến nhiệm vụ; **CTO** nghiệm thu kết quả theo tiêu chí (Đạt/Không kèm bằng chứng) trước khi giao cho giám đốc.
-- **5 chế độ xử lý**: *Tự động* (điều phối viên chọn phòng) · *Theo phòng ban* · *Theo dự án* (workspace, runtime, phân loại dữ liệu, ngân sách riêng) · *Liên phòng* (Nghiên cứu → Phát triển) · *Giao riêng* một agent.
+- **5 chế độ xử lý**: *Tự động* (điều phối viên chọn phòng) · *Theo phòng ban* · *Theo dự án* (workspace, runtime, phân loại dữ liệu, ngân sách riêng) · *Liên phòng* (Nghiên cứu → Sản phẩm) · *Giao riêng* một agent.
 - **Quy trình như một phòng ban thật**: lập kế hoạch → họp thảo luận (phát biểu, @nhắc nhau; tự bỏ họp khi việc nhỏ) → chốt → *(tùy chọn)* **giám đốc duyệt kế hoạch** → thực thi song song theo phụ thuộc → review & sửa → báo cáo tổng hợp → **CTO nghiệm thu**. Mỗi mốc là một **checkpoint**: tạm dừng / tiếp tục / làm lại từ review / nghiệm thu lại / chạy lại hạng mục mà không mất tiến độ.
+- **🧠 Bộ đệm theo phòng** (`buffers/*.md`): chỉ dẫn thường trực của Tom cho Phòng Nghiên cứu và Phòng Sản phẩm, tự nạp vào mọi nhiệm vụ — mỗi pha chỉ nhận mục cần thiết; **kiểm tra máy** chạy trên sản phẩm từng hạng mục trước review, mức major chưa đạt thì buộc sửa dù reviewer duyệt. Sửa và thêm bài học trên trang 🧠 Bộ đệm hoặc `ccoding buffer` — xem [docs/BUFFERS.md](docs/BUFFERS.md).
 - **Mã nhiệm vụ ngắn `CC-12`** (tiền tố `taskPrefix`) ở giao diện, URL, CLI, API; nhắc mã trong tin nhắn thành liên kết. Danh sách nhiệm vụ **dạng cây**: nhiệm vụ → hạng mục → việc nối/việc tách, nhãn đang chạy cộng dồn.
 - **Agent làm việc thật trên repo**: đọc/ghi file, chạy test, typecheck, migration DB dev trong **git worktree + nhánh riêng** cho từng nhiệm vụ (không đụng nhánh chính, không push) — xem [docs/TOOLS.md](docs/TOOLS.md).
 - **Đính kèm tệp** (PDF, DOCX, XLSX, PPTX, MD, CSV, JSON, code…): trích chữ tại chỗ, đưa vào bối cảnh nhiệm vụ.
@@ -34,7 +35,7 @@ flowchart LR
   S --> O[Orchestrator]
   SC[Việc định kỳ<br/>bộ lập lịch] --> O
   O -->|định tuyến| R[Điều phối viên]
-  O --> D1[Phòng Phát triển]
+  O --> D1[Phòng Sản phẩm]
   O --> D2[Phòng Nghiên cứu]
   D1 & D2 -->|plan → họp → chốt → làm → review → báo cáo| RT{Runtime}
   O -->|nghiệm thu| CT[CTO]
@@ -155,7 +156,7 @@ ccoding logs verify                 # kiểm tra toàn vẹn chuỗi băm
 |---|---|---|---|
 | Điều phối | `orchestrator` | Điều phối viên (Điều phối) | sonnet |
 | | `cto` | CTO — điều phối kỹ thuật và nghiệm thu (CTO) | sonnet |
-| Phát triển | `dev-lead` ★ | Trưởng phòng Phát triển (TP Phát triển) | opus |
+| Sản phẩm (`dev`) | `dev-lead` ★ | Trưởng phòng Sản phẩm (TP Sản phẩm) | opus |
 | | `solution-architect` | Kiến trúc sư giải pháp (Kiến trúc sư) | opus |
 | | `senior-swe` | Senior Software Engineer — phần khó, rà mã, sửa lỗi gốc (Senior SE) | sonnet |
 | | `backend-dev` | Backend Developer — Node.js/TypeScript (Backend) | sonnet |
@@ -194,6 +195,7 @@ Trong CCoding, nhãn dữ liệu của **dự án** quyết định runtime: m�
 ```
 agents/            hồ sơ vị trí (agent.md) — orchestrator, cto + dev/ + research/
 departments/       điều lệ phòng ban (thành viên, trưởng phòng, reviewer, từ khóa định tuyến)
+buffers/           🧠 bộ đệm — chỉ dẫn thường trực theo phòng + kiểm tra máy (bản sửa trên máy: data/buffers/)
 src/               mã nguồn TypeScript (orchestrator, runtimes, server, CLI, herdr)
 public/            giao diện web JS thuần (không build, không framework; chân dung agent vẽ pixel bằng canvas)
 docs/              kiến trúc, herdr, runtime, hướng dẫn agent, đánh giá bảo vệ dữ liệu

@@ -60,6 +60,7 @@
       <div class="nav-sep">Tổ chức</div>
       <button class="nav" data-tab="people"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18.5 20a6.5 6.5 0 0 0-2.5-5.1"/></svg><span>Agent</span></button>
       <button class="nav" data-tab="skills" title="Kỹ năng của agent, công cụ, runtime và các kết nối"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3Z"/></svg><span>Kỹ năng & Kết nối</span></button>
+      <button class="nav" data-tab="buffers" title="Bộ đệm — chỉ dẫn thường trực cho phòng Nghiên cứu và phòng Sản phẩm"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3a3 3 0 0 0-3 3v.5A3 3 0 0 0 4 12a3 3 0 0 0 2 5.5V18a3 3 0 0 0 6 0V3.9A3 3 0 0 0 9 3Z"/><path d="M15 3a3 3 0 0 1 3 3v.5A3 3 0 0 1 20 12a3 3 0 0 1-2 5.5V18a3 3 0 0 1-6 0"/></svg><span>Bộ đệm</span></button>
       <button class="nav" data-tab="audit" title="Hoạt động, token, hạn mức, KPI, nhật ký hệ thống"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/></svg><span>Kiểm toán</span></button>
       <div class="nav-meter" id="nav-meter"></div>
       <div class="nav-foot">
@@ -235,6 +236,7 @@
       <div class="tab-body" data-body="audit"><nav class="aud-tabs" role="tablist" aria-label="Kiểm toán"><button type="button" role="tab" data-aud="audit" class="on" aria-selected="true">Hoạt động</button><button type="button" role="tab" data-aud="tokens">Token</button><button type="button" role="tab" data-aud="quota">Hạn mức</button><button type="button" role="tab" data-aud="kpi">KPI</button><button type="button" role="tab" data-aud="logs">Nhật ký hệ thống</button></nav><div id="audit-view" class="pg"></div></div>
       <div class="tab-body" data-body="artifacts"><div id="artifacts-view" class="pg"></div></div>
       <div class="tab-body" data-body="skills"><div id="skills-view" class="pg"></div></div>
+      <div class="tab-body" data-body="buffers"><div id="buffers-view" class="pg"></div></div>
       <div class="tab-body" data-body="routines"><div id="routines-view" class="pg"></div></div>
       <div class="tab-body" data-body="logs"><nav class="aud-tabs" role="tablist" aria-label="Kiểm toán"><button type="button" role="tab" data-aud="audit">Hoạt động</button><button type="button" role="tab" data-aud="tokens">Token</button><button type="button" role="tab" data-aud="quota">Hạn mức</button><button type="button" role="tab" data-aud="kpi">KPI</button><button type="button" role="tab" data-aud="logs" class="on" aria-selected="true">Nhật ký hệ thống</button></nav>
         <div class="log-filters">

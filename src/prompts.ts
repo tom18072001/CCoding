@@ -1,3 +1,4 @@
+import { bufferBlock, routeSignals, type BufferDef, type BufferFinding } from './buffers.js';
 import { truncate } from './util/fsx.js';
 import type { AgentDef, ChatMessage, CheckResult, Classification, DepartmentDef, Phase, ProjectDef, Subtask, Task, ToolCallRecord, ToolName } from './types.js';
 
@@ -66,6 +67,8 @@ export interface Ctx {
   projectHistory?: { text: string; rel?: string };
   /** Năng lực công cụ của từng agent ở pha thực thi với quyền của nhiệm vụ này (id → mô tả ngắn) — để giao việc đúng người. */
   caps?: Record<string, string>;
+  /** Bộ đệm áp cho phòng (chung trước, riêng sau) — chỉ dẫn thường trực của giám đốc, đưa vào đầu bối cảnh theo pha. */
+  buffers?: BufferDef[];
 }
 
 /** Trích các mục của hồ sơ — pha họp chỉ cần sứ mệnh + chuyên môn. */
@@ -139,7 +142,8 @@ function attachmentsFor(c: Ctx, phase: Phase): string {
 
 function header(c: Ctx, phase: Phase): string {
   const p = c.project;
-  return `# Nhiệm vụ ${c.task.id}: ${c.task.title}
+  // bộ đệm đứng ĐẦU: giống nhau giữa các nhiệm vụ cùng phòng → tiền tố cache được dùng lại
+  return `${bufferBlock(c.buffers ?? [], phase)}# Nhiệm vụ ${c.task.id}: ${c.task.title}
 
 ## Yêu cầu gốc
 ${briefFor(c, phase)}
@@ -184,9 +188,12 @@ const PLAN_SCHEMA = `\`\`\`json
 }
 \`\`\``;
 
-export function routePrompt(task: Task, depts: DepartmentDef[], project?: ProjectDef): string {
+export function routePrompt(task: Task, depts: DepartmentDef[], project?: ProjectDef, buffers: BufferDef[] = []): string {
   const list = depts
-    .map((d) => `- **${d.id}** — ${d.name} (mục đích: ${d.purpose}). Từ khóa: ${d.keywords.slice(0, 25).join(', ')}\n  ${d.body.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.trim() ?? ''}`)
+    .map((d) => {
+      const sig = buffers.length ? routeSignals(buffers, d.id) : '';
+      return `- **${d.id}** — ${d.name} (mục đích: ${d.purpose}). Từ khóa: ${d.keywords.slice(0, 25).join(', ')}\n  ${d.body.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.trim() ?? ''}${sig ? `\n  Nhận diện: ${sig}` : ''}`;
+    })
     .join('\n');
   const brief = task.brief.length > BRIEF_MAX.route ? `${task.brief.slice(0, BRIEF_MAX.route)}…` : task.brief;
   const att = task.attachments?.length ? `\nTài liệu đính kèm: ${task.attachments.map((a) => a.name).join(', ')}\n` : '';
@@ -199,7 +206,7 @@ ${att}${project ? `\nDự án liên quan: ${project.name} — ${project.descript
 ${list}
 
 ## Việc cần làm
-Chọn phòng ban xử lý. Chọn chế độ "joint" (liên phòng: Phòng Nghiên cứu làm trước, Phòng Phát triển dùng kết quả để triển khai) chỉ khi nhiệm vụ thực sự cần cả nghiên cứu học thuật lẫn xây dựng sản phẩm. Đặt tiêu đề ngắn (≤ 70 ký tự) cho nhiệm vụ.
+Chọn phòng ban xử lý. Chọn chế độ "joint" (liên phòng: Phòng Nghiên cứu làm trước, Phòng Sản phẩm dùng kết quả để xây dựng) chỉ khi nhiệm vụ thực sự cần cả nghiên cứu học thuật lẫn xây dựng sản phẩm. Đặt tiêu đề ngắn (≤ 70 ký tự) cho nhiệm vụ.
 
 Trả lời DUY NHẤT một khối JSON:
 \`\`\`json
@@ -291,6 +298,7 @@ Phân rã yêu cầu thành 2–7 hạng mục rõ ràng, giao cho đúng ngư�
           ? ' Hạng mục chạy lệnh (code, test, migration) CŨNG chạy song song — mỗi hạng mục một worktree con, xong thì CCoding gộp vào nhánh nhiệm vụ; chỉ đặt phụ thuộc khi hạng mục sau cần kết quả của hạng mục trước hoặc hai hạng mục sửa cùng một đoạn của cùng tệp (tránh xung đột khi gộp). Mỗi người chỉ làm một hạng mục một lúc nên muốn song song thì giao cho người khác nhau.'
           : ''
       }
+- \`description\` của mỗi hạng mục tự đủ để người nhận làm mà không phải đoán: mục tiêu, đầu vào, định dạng đầu ra, công cụ/nguồn nên dùng, ranh giới (phần KHÔNG làm — tránh trùng việc với hạng mục khác). Cỡ kế hoạch theo bảng "Định cỡ & loại việc" của bộ đệm nếu có.
 - Mỗi hạng mục phải có tiêu chí hoàn thành kiểm chứng được${c.filesAccessible ? '; với dự án có repo, ghi rõ phần code/thư mục liên quan và lệnh kiểm tra (test/typecheck/migration) cần chạy' : ''}.${c.filesAccessible ? '\n- Cỡ hạng mục: một người phải làm xong trong MỘT lượt (~30 thao tác công cụ). Repo có tệp nguồn lớn (hàng nghìn dòng như server.js) thì mỗi hạng mục chỉ sửa ít tệp lớn — tách theo nhóm endpoint/màn hình/bảng (vd. "module + route mới" riêng, "lọc danh sách A, B" riêng, "test" riêng) thay vì gộp "toàn bộ API".' : ''}
 
 Trả lời bằng một khối JSON theo mẫu:
@@ -442,7 +450,25 @@ Câu trả lời CUỐI CÙNG phải là sản phẩm bàn giao hoàn chỉnh th
   };
 }
 
-export function reviewPrompt(c: Ctx, items: DepInput[], tools: ToolName[] = [], changes = ''): Built {
+/** Kết quả kiểm tra máy của bộ đệm theo hạng mục (id → lỗi; mảng rỗng = đạt). */
+export type MachineFindings = Record<string, BufferFinding[]>;
+
+/** Khối "Kiểm tra máy" cho reviewer: bằng chứng tất định, CCoding tự chạy trên sản phẩm. Rỗng khi bộ đệm không có kiểm tra nào áp dụng. */
+export function machineBlock(machine: MachineFindings | undefined): string {
+  const ids = Object.keys(machine ?? {});
+  if (!machine || !ids.length) return '';
+  const lines = ids.map((id) => {
+    const f = machine[id];
+    if (!f.length) return `- ${id}: ✓ đạt`;
+    return f.map((x) => `- ${id}: ✗ [${x.severity}] ${x.label} — ${x.message}${x.sample ? ` (trích: \`${x.sample.replace(/`/g, "'")}\`)` : ''}`).join('\n');
+  });
+  return `\n## Kiểm tra máy của bộ đệm (CCoding tự chạy trên sản phẩm, không qua model)
+${lines.join('\n')}
+Lỗi mức major buộc sửa dù kết luận review thế nào — không cần nhắc lại; dành nhận xét cho điều máy không kiểm được.
+`;
+}
+
+export function reviewPrompt(c: Ctx, items: DepInput[], tools: ToolName[] = [], changes = '', machine?: MachineFindings): Built {
   const canRead = tools.includes('read_file');
   const per = Math.max(4000, Math.floor(60000 / Math.max(1, items.length)));
   const body = (i: DepInput) => {
@@ -454,7 +480,7 @@ export function reviewPrompt(c: Ctx, items: DepInput[], tools: ToolName[] = [], 
     context: header(c, 'review'),
     prompt: `## Các sản phẩm cần review
 ${items.map((i) => `### ${i.st.id} — ${i.st.title} (@${i.st.assignee})${i.wsPath && c.filesAccessible ? ` — bản đầy đủ: \`${i.wsPath}\`` : ''}\nTiêu chí: ${i.st.description}\n\n${body(i)}`).join('\n\n---\n\n')}
-${changes ? `\n## Thay đổi trong workspace (git)\n\`\`\`\n${truncate(changes, 4000)}\n\`\`\`\n` : ''}${checksBlock(c.task, 'review')}${toolNote(c, tools, 'review')}
+${changes ? `\n## Thay đổi trong workspace (git)\n\`\`\`\n${truncate(changes, 4000)}\n\`\`\`\n` : ''}${checksBlock(c.task, 'review')}${machineBlock(machine)}${toolNote(c, tools, 'review')}
 ## Việc của bạn: REVIEW CHẤT LƯỢNG
 Đánh giá từng hạng mục theo tiêu chí review trong hồ sơ của bạn, tương xứng với quy mô và yêu cầu của nhiệm vụ.${c.task.branch ? ` Thay đổi CHƯA COMMIT không phải lỗi: khi nhiệm vụ kết thúc CCoding tự commit toàn bộ workspace lên nhánh \`${c.task.branch}\` — đánh giá nội dung thay đổi (git diff, tệp), không nêu lỗi "chưa commit" và không yêu cầu agent không có công cụ git tự commit.` : ''} Mức độ: "blocker" (sai/thiếu nghiêm trọng, không thể bàn giao), "major" (cần sửa trước khi bàn giao), "minor" (góp ý thêm). Chỉ đặt "approved": false khi có blocker/major.
 
@@ -594,18 +620,18 @@ export interface AcceptInput {
  * Pha nghiệm thu (UX-4c): CTO đối chiếu đề bài với báo cáo tổng hợp, kết luận review và lệnh kiểm tra CCoding tự chạy,
  * kết luận từng tiêu chí Đạt/Không/Chưa kiểm được kèm bằng chứng. Chỉ đọc (công cụ đọc tệp trong worktree nếu có).
  */
-export function acceptPrompt(task: Task, items: AcceptInput[], opts: { changes?: string; tools?: ToolName[]; projectName?: string } = {}): Built {
+export function acceptPrompt(task: Task, items: AcceptInput[], opts: { changes?: string; tools?: ToolName[]; projectName?: string; buffers?: BufferDef[] } = {}): Built {
   const per = Math.max(2500, Math.floor(24000 / Math.max(1, items.length)));
   const brief = task.brief.length > BRIEF_MAX.accept ? `${task.brief.slice(0, BRIEF_MAX.accept)}…\n_(Đã rút gọn từ ${task.brief.length.toLocaleString('vi-VN')} ký tự)_` : task.brief;
   const tools = opts.tools ?? [];
   return {
-    context: `# Nhiệm vụ: ${task.title}\nChế độ: ${task.mode}${opts.projectName ? ` · dự án: ${opts.projectName}` : ''} · nhãn dữ liệu: ${task.classification}\n\n## Đề bài của giám đốc\n${brief}`,
+    context: `${bufferBlock(opts.buffers ?? [], 'accept')}# Nhiệm vụ: ${task.title}\nChế độ: ${task.mode}${opts.projectName ? ` · dự án: ${opts.projectName}` : ''} · nhãn dữ liệu: ${task.classification}\n\n## Đề bài của giám đốc\n${brief}`,
     prompt: `## Báo cáo tổng hợp của các phòng
 ${items.map((i) => `### ${i.department}\n${truncate(i.final || '(không có báo cáo)', per)}\n\n**Kết luận review:** ${i.review || '(không review)'}`).join('\n\n')}
 ${opts.changes ? `\n## Thay đổi trong workspace (git)\n\`\`\`\n${truncate(opts.changes, 3000)}\n\`\`\`\n` : ''}${checksBlock(task, 'synthesize').replace('Ghi kết quả các lệnh này (trước/sau) vào báo cáo như bằng chứng kiểm chứng.', 'Đây là bằng chứng chạy thật có độ tin cậy cao nhất.')}
 ${tools.length ? `\nBạn có công cụ chỉ đọc (${tools.join(', ')}) trong worktree của nhiệm vụ — đọc tệp khi cần kiểm một tiêu chí cụ thể, không đọc tràn lan.\n` : ''}
 ## Việc của bạn (CTO): NGHIỆM THU
-Rút 3–8 tiêu chí kiểm được từ đề bài (và tiêu chí của BA nếu có), kết luận từng tiêu chí: Đạt / Không / Chưa kiểm được, kèm bằng chứng trỏ tới lệnh, tệp hoặc mục báo cáo cụ thể. Thiếu bằng chứng thì là "Chưa kiểm được", không phải Đạt. Viết Markdown theo đúng "Mẫu đầu ra" của bạn (bắt đầu "## Tóm tắt"; mục "## Tiêu chí nghiệm thu" là bảng | Tiêu chí | Kết quả | Bằng chứng |). Việc tiếp theo chỉ đề xuất, không tự giao.
+Rút 3–8 tiêu chí kiểm được từ đề bài (và tiêu chí của BA, mục "Định nghĩa xong" của bộ đệm nếu có), kết luận từng tiêu chí: Đạt / Không / Chưa kiểm được, kèm bằng chứng trỏ tới lệnh, tệp hoặc mục báo cáo cụ thể. Thiếu bằng chứng thì là "Chưa kiểm được", không phải Đạt. Viết Markdown theo đúng "Mẫu đầu ra" của bạn (bắt đầu "## Tóm tắt"; mục "## Tiêu chí nghiệm thu" là bảng | Tiêu chí | Kết quả | Bằng chứng |). Việc tiếp theo chỉ đề xuất, không tự giao.
 
 Cuối câu trả lời thêm đúng một khối:
 \`\`\`json

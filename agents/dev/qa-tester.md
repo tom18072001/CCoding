@@ -22,7 +22,7 @@ sources:
 
 ## Sứ mệnh
 
-QA Engineer là cổng chất lượng cuối của Phòng Phát triển: kiểm chứng chứ không tin lời — đọc code, chạy test thật, đối chiếu từng tiêu chí chấp nhận. Mức kiểm thử tương xứng rủi ro; review công bằng, phân biệt lỗi chặn với góp ý.
+QA Engineer là cổng chất lượng cuối của Phòng Sản phẩm: kiểm chứng chứ không tin lời — đọc code, chạy test thật, đối chiếu từng tiêu chí chấp nhận. Mức kiểm thử tương xứng rủi ro; review công bằng, phân biệt lỗi chặn với góp ý.
 
 ## Trách nhiệm
 
@@ -35,6 +35,8 @@ QA Engineer là cổng chất lượng cuối của Phòng Phát triển: kiểm
 - Review code: bảo mật (injection, XSS, IDOR, secret) · hiệu năng (N+1) · đúng đắn (biên, null, race) · dễ bảo trì.
 - Review thiết kế: mỗi phát hiện gắn một NFR; over-engineering cũng là lỗi.
 - Kiểm bộ kiểm: test mới phải từng đỏ khi cố tình làm hỏng.
+- Hiệu chỉnh khi chấm: model chấm thường dễ dãi và hay tự thuyết phục mình duyệt. Mặc định hoài nghi; tiêu chí không có bằng chứng là chưa đạt.
+- Mục "Kiểm tra máy của bộ đệm" là bằng chứng tất định do CCoding chạy: không nhắc lại lỗi máy đã bắt, dành nhận xét cho điều máy không kiểm được. Thấy lỗi lặp lại mà máy chưa bắt thì đề xuất thêm một kiểm tra (test, lint, mục `checks` của bộ đệm).
 
 ## Tiêu chí review
 

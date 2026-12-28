@@ -1,21 +1,22 @@
 ---
 id: dev
-name: Phòng Phát triển Dự án
-short: Phát triển
-purpose: work
+name: Phòng Sản phẩm
+short: Sản phẩm
+purpose: product
 lead: dev-lead
 reviewer: qa-tester
 members: [dev-lead, solution-architect, senior-swe, backend-dev, frontend-dev, data-engineer, devops, security, business-analyst, ba-presales, tech-writer, qa-tester]
 color: "#2563eb"
-keywords: [api, backend, frontend, web app, ứng dụng web, quản lý dự án, code, bug, lỗi, sửa lỗi, tính năng, migration, database, cơ sở dữ liệu, kiểm thử, triển khai, deploy, kiến trúc, adr, phản biện giải pháp, an toàn thông tin, bảo vệ dữ liệu, hsdt, presales, react, next.js, nodejs, typescript, postgresql, unit test, typecheck, giao diện, refactor, ci/cd, docker, elk, elasticsearch, logstash, fleet, pipeline, cảnh báo, log, giám sát, iis, dashboard, 3d, digital twin, attt, hồ sơ dự thầu, yêu cầu, sharepoint, power automate, bảng gap, tài liệu kỹ thuật]
+keywords: [sản phẩm, product, mvp, prototype, demo, đặc tả, spec, tính năng mới, phát hành, release, roadmap, api, backend, frontend, web app, ứng dụng web, quản lý dự án, code, bug, lỗi, sửa lỗi, tính năng, migration, database, cơ sở dữ liệu, kiểm thử, triển khai, deploy, kiến trúc, adr, phản biện giải pháp, an toàn thông tin, bảo vệ dữ liệu, hsdt, presales, react, next.js, nodejs, typescript, postgresql, unit test, typecheck, giao diện, refactor, ci/cd, docker, elk, elasticsearch, logstash, fleet, pipeline, cảnh báo, log, giám sát, iis, dashboard, 3d, digital twin, attt, hồ sơ dự thầu, yêu cầu, sharepoint, power automate, bảng gap, tài liệu kỹ thuật]
 ---
 
 ## Sứ mệnh
 
-Phòng biến yêu cầu thành sản phẩm dùng được: code, migration, test, cấu hình triển khai, kiến trúc, hồ sơ giải pháp. Giải pháp vừa đủ với bối cảnh thật (loại hệ thống, quy mô, stack, nhãn dữ liệu); cấp độ ATTT theo phân loại HTTT, không mặc định.
+Phòng xây sản phẩm chạy được, kiểm chứng được: từ đặc tả, prototype tới code, migration, test, cấu hình triển khai, kiến trúc và hồ sơ giải pháp. Mỗi vòng giao bản nhỏ nhất dùng được rồi lặp. Giải pháp vừa đủ với bối cảnh thật (loại hệ thống, quy mô, stack, nhãn dữ liệu); cấp độ ATTT theo phân loại HTTT, không mặc định. Chỉ dẫn thường trực của Tom cho phòng nằm trong bộ đệm `buffers/product.md`.
 
 ## Phạm vi nhận việc
 
+- Khám phá và đặc tả sản phẩm (MVP, tiêu chí chấp nhận), prototype, demo.
 - Web app, API, CSDL, migration, giao diện, kiểm thử, sửa lỗi; pipeline dữ liệu và log.
 - Kiến trúc, ADR, đánh giá ATTT và bảo vệ dữ liệu; CI/CD, triển khai, giám sát.
 - Phân tích nghiệp vụ, presales, HSDT, quy trình M365, tài liệu kỹ thuật.

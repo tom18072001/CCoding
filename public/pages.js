@@ -1,4 +1,4 @@
-// UX-4d: các trang mới trên cột trái — 🛡 Kiểm toán, 📦 Sản phẩm, 🧩 Kỹ năng & Kết nối, 🔁 Việc định kỳ.
+// UX-4d: các trang mới trên cột trái — 🛡 Kiểm toán, 📦 Sản phẩm, 🧩 Kỹ năng & Kết nối, 🔁 Việc định kỳ, 🧠 Bộ đệm (#/buffers, /api/buffers).
 // Mỗi trang có đường dẫn riêng (#/audit, #/artifacts, #/skills, #/routines) và API riêng (/api/audit, /api/artifacts,
 // /api/skills, /api/routines). Dùng cầu nối window.CC (app.js) và Director.modal cho form.
 (function () {
@@ -6,8 +6,8 @@
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   let C = null;
   const esc = (s) => C.esc(s);
-  const P = { audit: { cat: '', q: '', rows: [], more: true }, art: { kind: '', project: '', agent: '', q: '', sel: null }, skills: { q: '' } };
-  const TABS = ['audit', 'artifacts', 'skills', 'routines'];
+  const P = { audit: { cat: '', q: '', rows: [], more: true }, art: { kind: '', project: '', agent: '', q: '', sel: null }, skills: { q: '' }, buf: { phase: 'plan', dept: '' } };
+  const TABS = ['audit', 'artifacts', 'skills', 'routines', 'buffers'];
 
   const rel = (iso) => {
     const ms = Date.now() - Date.parse(iso);
@@ -257,6 +257,110 @@
     $('[data-quota]', el).onclick = () => C.setTab('quota');
   }
 
+  // ── 🧠 Bộ đệm: chỉ dẫn thường trực theo phòng ────────────────────────────────
+  const PHASE_VI = { route: 'Định tuyến', plan: 'Lập kế hoạch', discuss: 'Họp', finalize: 'Chốt kế hoạch', execute: 'Thực thi', revise: 'Sửa', review: 'Review', synthesize: 'Tổng hợp', accept: 'Nghiệm thu' };
+  const appliesText = (list) => list.map((d) => (d === '*' ? 'mọi phòng' : C.deptName(d))).join(', ');
+  async function renderBuffers() {
+    const el = box('buffers');
+    if (!el) return;
+    loading(el);
+    let d;
+    try {
+      d = await C.api('/api/buffers');
+    } catch (e) {
+      return fail(el, e);
+    }
+    const st = P.buf;
+    if (!st.dept || !C.S.departments.some((x) => x.id === st.dept)) st.dept = C.S.departments[0]?.id || '';
+    const sev = (s) => (s === 'major' ? '<span class="pg-cat bf-major" title="Chưa đạt thì buộc sửa, dù reviewer duyệt">major</span>' : '<span class="pg-cat" title="Chỉ báo cho reviewer">minor</span>');
+    const card = (b) => `<section class="pg-sec bf-card" data-id="${esc(b.id)}">
+        <div class="sec-head"><h2>${esc(b.name)} <small>áp cho ${esc(appliesText(b.applies))}</small></h2>
+          <span class="bf-acts">${b.source === 'local' ? '<span class="pg-cat" title="Bản sửa trên máy (data/buffers) đè bản mặc định trong repo">sửa trên máy</span>' : '<span class="pg-cat">mặc định</span>'}
+          <button type="button" class="btn ghost sm" data-edit>✎ Sửa</button>${b.source === 'local' && b.hasDefault ? '<button type="button" class="btn ghost sm" data-reset title="Bỏ bản sửa trên máy, dùng lại bản trong repo">↺ Mặc định</button>' : ''}</span></div>
+        <p class="pg-sub">${C.fmt(b.chars)} ký tự văn xuôi${b.updated ? ` · cập nhật ${esc(b.updated)}` : ''} · ${b.checks.length} kiểm tra máy</p>
+        ${b.checks.length ? `<table class="pg-tbl"><thead><tr><th>Kiểm tra máy</th><th>Mức · nội dung</th><th>Áp dụng</th></tr></thead><tbody>${b.checks
+          .map((c) => `<tr><td><code>${esc(c.id)}</code></td><td>${sev(c.severity)} ${esc(c.label)}</td><td><small>${c.when ? `hạng mục khớp <code>${esc(c.when.length > 60 ? c.when.slice(0, 60) + '…' : c.when)}</code>` : 'mọi hạng mục'}${c.runners ? ' · chỉ người chạy được lệnh' : ''}${c.unlessVerified ? ' · bỏ qua khi đã có lệnh kiểm tra chạy thật' : ''}</small></td></tr>`)
+          .join('')}</tbody></table>` : ''}
+        <form class="form bf-lesson" data-lesson><input name="text" maxlength="500" placeholder="Thêm bài học (một ý, một dòng) — trước hết hỏi: kiểm được bằng máy không?" aria-label="Bài học mới cho ${esc(b.name)}" /><button class="btn primary sm" type="submit">＋ Bài học</button><span class="form-msg" data-msg></span></form>
+      </section>`;
+    const deptOpts = C.S.departments.map((x) => `<option value="${esc(x.id)}"${x.id === st.dept ? ' selected' : ''}>${esc(x.name)}</option>`).join('');
+    const phaseOpts = Object.keys(d.phases).map((p) => `<option value="${p}"${p === st.phase ? ' selected' : ''}>${esc(PHASE_VI[p] || p)}</option>`).join('');
+    el.innerHTML = `<div class="dv-head"><h1>🧠 Bộ đệm</h1></div>
+      <p class="pg-sub">Chỉ dẫn thường trực của bạn cho từng phòng. CCoding tự nạp vào mọi nhiệm vụ của phòng — không cần nhắc lại khi giao việc; mỗi pha chỉ nhận mục cần thiết. <b>Kiểm tra máy</b> chạy trên sản phẩm của từng hạng mục trước review: mức <i>major</i> chưa đạt thì buộc sửa. Lỗi agent mắc lặp lại: thêm kiểm tra máy trước, chỉ ghi bài học khi máy không kiểm được. Không ghi khóa bí mật, dữ liệu cá nhân hay thông tin dự án Bảo mật/Hạn chế — bộ đệm được gửi tới mọi runtime của phòng.</p>
+      ${d.errors.length ? `<div class="pg-sec bf-err">${d.errors.map((e) => `<div>✗ ${esc(e)}</div>`).join('')}</div>` : ''}${d.warnings.length ? `<div class="pg-sec bf-warn">${d.warnings.map((e) => `<div>⚠ ${esc(e)}</div>`).join('')}</div>` : ''}
+      ${d.buffers.map(card).join('') || '<div class="empty">Chưa có bộ đệm nào (thư mục buffers/).</div>'}
+      <section class="pg-sec"><div class="sec-head"><h2>Agent nhận gì ở mỗi pha</h2>
+        <span class="bf-acts"><select data-pdept aria-label="Phòng">${deptOpts}</select><select data-pphase aria-label="Pha">${phaseOpts}</select></span></div>
+        <p class="pg-sub" data-pinfo></p><pre class="bf-pre" data-preview>Đang tải…</pre></section>`;
+    const preview = async () => {
+      const box2 = $('[data-preview]', el);
+      try {
+        const r = await C.api(`/api/buffers/preview?dept=${encodeURIComponent(st.dept)}&phase=${encodeURIComponent(st.phase)}`);
+        $('[data-pinfo]', el).textContent = `${C.fmt(r.chars)} / ${C.fmt(r.limit)} ký tự · mục gửi ở pha này: ${(d.phases[st.phase] || []).join(', ')}`;
+        box2.textContent = r.text || '(không có phần bộ đệm nào cho pha này)';
+      } catch (e) {
+        box2.textContent = e.message;
+      }
+    };
+    $('[data-pdept]', el).onchange = (e) => ((st.dept = e.target.value), preview());
+    $('[data-pphase]', el).onchange = (e) => ((st.phase = e.target.value), preview());
+    preview();
+    for (const sec of $$('.bf-card', el)) {
+      const b = d.buffers.find((x) => x.id === sec.dataset.id);
+      $('[data-edit]', sec).onclick = () => editBuffer(b);
+      const rs = $('[data-reset]', sec);
+      if (rs)
+        rs.onclick = async () => {
+          if (!confirm(`Bỏ bản sửa trên máy của "${b.name}" và dùng lại bản mặc định trong repo? Bài học đã thêm trên máy sẽ mất.`)) return;
+          try {
+            await C.api(`/api/buffers/${encodeURIComponent(b.id)}/local`, { method: 'DELETE' });
+            C.toast({ level: 'info', title: 'Đã khôi phục bộ đệm mặc định', msg: b.name });
+            renderBuffers();
+          } catch (err) {
+            C.toast({ level: 'warn', title: 'Không khôi phục được', msg: err.message });
+          }
+        };
+      const f = $('[data-lesson]', sec);
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = f.text.value.trim();
+        if (!text) return;
+        try {
+          await C.api(`/api/buffers/${encodeURIComponent(b.id)}/lessons`, { method: 'POST', body: JSON.stringify({ text }) });
+          C.toast({ level: 'info', title: 'Đã thêm bài học', msg: b.name });
+          renderBuffers();
+        } catch (err) {
+          $('[data-msg]', f).textContent = err.message;
+          $('[data-msg]', f).className = 'form-msg err';
+        }
+      };
+    }
+  }
+  function editBuffer(b) {
+    window.Director.modal({
+      title: `✎ ${esc(b.name)}`,
+      wide: true,
+      body: `<form class="form bf-form"><p class="pg-sub">Frontmatter (giữa hai dòng <code>---</code>): <code>applies</code> là các phòng áp dụng, <code>checks</code> là kiểm tra máy. Thân: các mục <code>## Bối cảnh thường trực</code>, <code>## Chỉ dẫn bắt buộc</code>, <code>## Định cỡ &amp; loại việc</code>, <code>## Định nghĩa xong</code>, <code>## Bài học</code>, <code>## Nhận diện</code>. Lưu vào <code>data/buffers/${esc(b.id)}.md</code> trên máy; bản trong repo giữ nguyên. Hướng dẫn: docs/BUFFERS.md.</p>
+        <textarea name="text" rows="26" spellcheck="false" class="bf-text">${esc(b.text)}</textarea>
+        <div class="pb-actions"><button type="submit" class="btn primary sm">Lưu</button><span class="form-msg" data-msg></span></div></form>`,
+      onMount: (m, close) => {
+        const f = $('form', m);
+        f.onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await C.api(`/api/buffers/${encodeURIComponent(b.id)}`, { method: 'POST', body: JSON.stringify({ text: f.text.value }) });
+            close();
+            C.toast({ level: 'info', title: 'Đã lưu bộ đệm', msg: `${b.name} — áp dụng từ nhiệm vụ/lượt gọi tiếp theo` });
+            if (C.S.tab === 'buffers') renderBuffers();
+          } catch (err) {
+            $('[data-msg]', f).textContent = err.message;
+            $('[data-msg]', f).className = 'form-msg err';
+          }
+        };
+      },
+    });
+  }
+
   // ── 🔁 Việc định kỳ ────────────────────────────────────────────────────────
   const DAYS = [
     [1, 'T2'],
@@ -424,6 +528,7 @@
     if (tab === 'artifacts') return renderArtifacts();
     if (tab === 'skills') return renderSkills();
     if (tab === 'routines') return renderRoutines();
+    if (tab === 'buffers') return renderBuffers();
   };
   P.tabs = TABS;
   P.init = () => {

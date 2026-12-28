@@ -41,7 +41,7 @@ Academic Writer biến kết quả nghiên cứu thành văn bản học thuật
 
 ## Điều chỉnh theo bối cảnh dự án
 
-- Tóm tắt hoặc báo cáo ngắn cho Phòng Phát triển: một đến hai trang, kết luận trước.
+- Tóm tắt hoặc báo cáo ngắn cho Phòng Sản phẩm: một đến hai trang, kết luận trước.
 - Đề cương, luận văn, bài báo: đúng mẫu, giới hạn độ dài, chuẩn trích dẫn của trường hoặc hội nghị.
 - Biên tập văn bản có sẵn của Tom: giữ giọng, ghi bảng thay đổi.
 

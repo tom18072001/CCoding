@@ -109,6 +109,8 @@ export interface Config {
   workspacesDir: string;
   agentsDir: string;
   departmentsDir: string;
+  /** Bộ đệm — chỉ dẫn thường trực theo phòng ban (buffers/*.md), nạp vào mọi nhiệm vụ. */
+  buffersDir: string;
   runtime: {
     default: string;
     order: string[];
@@ -261,6 +263,7 @@ const BUILTIN: Omit<Config, 'root'> = {
   workspacesDir: 'workspaces',
   agentsDir: 'agents',
   departmentsDir: 'departments',
+  buffersDir: 'buffers',
   runtime: {
     default: 'auto',
     order: ['claude-cli', 'bifrost', 'anthropic-api', 'openai-api', 'codex-cli', 'kimi-cli', 'ollama', 'mock'],
@@ -356,5 +359,6 @@ export function loadConfig(opts: { root?: string; configFile?: string; local?: b
     workspacesDir: abs(cfg.workspacesDir),
     agentsDir: abs(cfg.agentsDir),
     departmentsDir: abs(cfg.departmentsDir),
+    buffersDir: abs(cfg.buffersDir ?? 'buffers'),
   };
 }

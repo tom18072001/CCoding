@@ -933,7 +933,7 @@
   }
 
   // ── Thanh trên vùng chính: đường dẫn + tìm kiếm ─────────────────────────
-  const TAB_VI = { routines: 'Việc định kỳ', artifacts: 'Sản phẩm', skills: 'Kỹ năng & Kết nối', audit: 'Kiểm toán', home: 'Tổng quan', inbox: 'Cần bạn', projects: 'Dự án', tasks: 'Nhiệm vụ', assign: 'Prompt', people: 'Agent', prompts: 'Thư viện prompt', tokens: 'Token', quota: 'Hạn mức', kpi: 'KPI', logs: 'Nhật ký' };
+  const TAB_VI = { routines: 'Việc định kỳ', artifacts: 'Sản phẩm', skills: 'Kỹ năng & Kết nối', buffers: 'Bộ đệm', audit: 'Kiểm toán', home: 'Tổng quan', inbox: 'Cần bạn', projects: 'Dự án', tasks: 'Nhiệm vụ', assign: 'Prompt', people: 'Agent', prompts: 'Thư viện prompt', tokens: 'Token', quota: 'Hạn mức', kpi: 'KPI', logs: 'Nhật ký' };
   function crumbs() {
     const el = $('#crumbs');
     if (!el || !C) return;
