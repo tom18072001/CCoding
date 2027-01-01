@@ -220,7 +220,7 @@ test('archiveRun: nhánh không có commit → không tạo bundle (git từ ch�
   }
 });
 
-test('archiveRun: tháo junction/symlink trỏ ra ngoài worktree TRƯỚC khi gỡ — git worktree remove --force trên Windows xóa xuyên junction', () => {
+test('archiveRun: tháo junction/symlink trỏ ra ngoài worktree TRƯỚC khi gỡ — git worktree remove --force trên Windows xóa xuyên junction', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-bench-junction-'));
   try {
     const { repo, g, base } = gitRepo(root);
@@ -239,8 +239,10 @@ test('archiveRun: tháo junction/symlink trỏ ra ngoài worktree TRƯỚC khi g
     const out = path.join(root, 'bench');
     fs.mkdirSync(out);
     const a = archiveRun(out, { key: 'A#1' }, { workspace: wt, branch: 'ccoding/t1', baseRef: base });
-    assert.deepEqual(a, { bundle: 'A_1.bundle', patch: 'A_1.patch' });
-    assert.ok(!fs.existsSync(wt), 'đã gỡ worktree');
+    if (a.note) t.diagnostic(`archiveRun: ${a.note}`);
+    assert.deepEqual([a.bundle, a.patch], ['A_1.bundle', 'A_1.patch']);
+    assert.doesNotMatch(a.note ?? '', /giữ lại|lỗi|chưa/, 'không có bước gỡ nào hỏng');
+    assert.ok(!fs.existsSync(wt), `đã gỡ worktree (${a.note ?? ''})`);
     assert.equal(fs.readFileSync(path.join(shared, 'pkg', 'index.js'), 'utf8'), 'giữ', 'node_modules dùng chung còn nguyên');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

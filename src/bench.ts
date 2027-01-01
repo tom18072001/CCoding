@@ -523,6 +523,26 @@ export function archiveRun(benchDir: string, run: Pick<BenchRun, 'key'>, task: P
       const rm = git(repo, ['worktree', 'remove', '--force', wt], 120_000);
       if (!rm.ok) notes.push(`gỡ worktree chưa được: ${rm.out.slice(0, 160)}`);
       else {
+        // Git for Windows (CI windows-latest) có lúc báo gỡ xong mà thư mục worktree còn lại — xóa nốt, vẫn không đi xuyên liên kết ra ngoài
+        if (fs.existsSync(wt)) {
+          const left = (() => {
+            try {
+              return fs.readdirSync(wt).join(', ').slice(0, 120) || 'rỗng';
+            } catch {
+              return '?';
+            }
+          })();
+          const links = outsideLinks(wt);
+          if (links.length) notes.push(`git báo đã gỡ worktree nhưng thư mục còn, có liên kết trỏ ra ngoài (${links.map((l) => path.relative(wt, l)).join(', ').slice(0, 120)}) — giữ lại`);
+          else {
+            try {
+              fs.rmSync(wt, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+              notes.push(`git báo đã gỡ worktree nhưng thư mục còn (${left}) — đã xóa nốt`);
+            } catch (e) {
+              notes.push(`git báo đã gỡ worktree nhưng thư mục còn (${left}), xóa nốt lỗi: ${(e as Error).message.slice(0, 120)}`);
+            }
+          }
+        }
         const br = git(repo, ['branch', '-D', task.branch], 30_000);
         if (!br.ok) notes.push(`xóa nhánh chưa được: ${br.out.slice(0, 160)}`);
       }
