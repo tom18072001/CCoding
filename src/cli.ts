@@ -9,7 +9,9 @@ import { LogStore, verifyChain } from './logger.js';
 import { Registry } from './registry.js';
 import { appendLesson, bufferBlock, enforcementTable, lintDiff, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
 import { probeTools, serverLaunch, serverProblem, serverToolNames } from './mcp/grant.js';
-import { toolsHash } from './mcp/stdio.js';
+import { serveStdio, toolsHash } from './mcp/stdio.js';
+import { ccodingTools } from './mcp/ccoding.js';
+import { applyProposal, loadQueue, rejectProposal, runScan, saveQueue, startGardener, type Proposal } from './learn.js';
 import { addedLines } from './git.js';
 import { RuntimeManager } from './runtimes/index.js';
 import { toRuntimeError } from './runtimes/errors.js';
@@ -58,7 +60,8 @@ ${c.bold('Log & token')}
   usage [--by agent|department|task|project|model|runtime|day|phase] [--task id] [--dept id] [--watch] [--json]
   kpi [--task id,id] [--days 7] [--dept id] [--project id] [--by agent|model] [--json]   KPI v2 từng sub-agent (chất lượng, kết quả thật, trung thực, hiệu quả, tin cậy, tuân thủ) + việc cần sửa; --by model tách theo agent × model
   baseline [--days 30] [--project id] [--bench] [--save] [--json]   Số đo nền của harness từ lịch sử (không gọi model): việc xong có kết quả máy đạt, tự khai, hồi quy, CTO, review không chạy lệnh, token theo pha, thực thi trên runtime không công cụ, cổng quyết định; --save ghi data/analysis/
-  mcp [list | pin <id>]              MCP theo vai: máy chủ được phép, ai được cấp, trạng thái; pin = khởi động máy chủ, in mã băm công cụ để ghim (docs/MCP.md)
+  mcp [list | pin <id> | serve]      MCP theo vai: máy chủ được phép, ai được cấp, trạng thái; pin = in mã băm công cụ để ghim; serve = CCoding làm máy chủ MCP chỉ đọc cho Claude Code (docs/MCP.md)
+  learn [scan | ls | apply <mã> | reject <mã>]   Lỗi lặp lại → đề xuất bài học/kiểm tra máy cho bộ đệm; Tom duyệt rồi mới áp (docs/BUFFERS.md)
 
 ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
   bench run <spec.json> [--dry-run]         Chạy cùng đề bài với từng biến thể tùy chọn, xen kẽ, lặp; chỉ chạy khi máy rảnh
@@ -156,6 +159,8 @@ async function cmdServe(args: string[]): Promise<void> {
     app.logs.write({ level: 'info', kind: 'server.start', msg: `Server khởi động tại ${host}:${port} (runner ${app.orchestrator.runner})` });
     // việc định kỳ: chỉ tiến trình server lập lịch (CLI đọc dữ liệu không giao việc)
     app.routines.start();
+    // vòng học: quét lỗi lặp lại định kỳ → đề xuất chờ duyệt (không gọi model, không tự áp)
+    startGardener({ dataDir: app.config.dataDir, tasks: () => app.store.list(), buffers: () => [...app.registry.buffers.values()], logs: app.logs }, app.config.learning ?? {});
     if (app.routines.all().length) console.log(`   việc định kỳ: ${app.routines.all().filter((r) => r.enabled).length}/${app.routines.all().length} đang bật`);
     void app.runtimes.status().then((list) => {
       for (const r of list) console.log(`   ${r.ok ? c.green('●') : c.gray('○')} ${r.id.padEnd(14)} ${c.gray(r.detail)}`);
@@ -910,7 +915,55 @@ async function cmdMcp(args: string[]): Promise<void> {
     console.log(c.dim(`Đọc mô tả từng công cụ trước khi ghim (mô tả đi vào ngữ cảnh agent). Rồi đặt mcp.servers.${id}.pin trong ccoding.local.json.`));
     return;
   }
-  throw new Error('Cú pháp: ccoding mcp [list | pin <id>]');
+  if (sub === 'serve') {
+    // stdout là kênh MCP: không in gì khác ra stdout
+    await serveStdio({ name: 'ccoding', version: '1.0.0' }, ccodingTools(config), { maxResultChars: 30_000 });
+    return;
+  }
+  throw new Error('Cú pháp: ccoding mcp [list | pin <id> | serve]');
+}
+
+async function cmdLearn(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { days: { type: 'string' }, min: { type: 'string' }, reason: { type: 'string' }, all: { type: 'boolean' } } });
+  const sub = positionals[0] ?? 'ls';
+  const logs = new LogStore(config.dataDir, { redactSecrets: true, redactPii: true, hashChain: true });
+  const localDir = path.join(config.dataDir, 'buffers');
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, localDir);
+  const q = loadQueue(config.dataDir);
+  const show = (p: Proposal) =>
+    console.log(`${c.bold(p.id)} ${p.status === 'open' ? c.yellow('mở') : p.status === 'applied' ? c.green('đã áp') : c.gray('từ chối')} · ${p.dept} → bộ đệm ${p.buffer} · ${p.type === 'check' ? `kiểm tra máy ${c.cyan(String(p.check?.id))} (chạy thử 7 ngày)` : 'bài học'} · ${p.count} nhiệm vụ (${p.tasks.slice(-5).join(', ')})\n  ${p.title}\n  ${c.dim(p.text)}`);
+  if (sub === 'scan') {
+    const store = new Store(config.dataDir, logs);
+    const { opened } = runScan({ dataDir: config.dataDir, tasks: store.list(), buffers: [...registry.buffers.values()], logs }, { days: values.days ? Number(values.days) : config.learning?.days, minTasks: values.min ? Number(values.min) : config.learning?.minTasks, by: 'cli' });
+    console.log(opened.length ? `${opened.length} đề xuất mới/mở lại:` : 'Không có đề xuất mới.');
+    for (const p of opened) show(p);
+    return;
+  }
+  if (sub === 'ls' || sub === 'list') {
+    const ps = q.proposals.filter((p) => values.all || p.status === 'open');
+    if (!ps.length) console.log(`Không có đề xuất${values.all ? '' : ' đang mở'}.${q.scannedAt ? ` Quét lần cuối ${q.scannedAt}.` : ' Chạy: ccoding learn scan'}`);
+    for (const p of ps) show(p);
+    return;
+  }
+  const p = q.proposals.find((x) => x.id === positionals[1]);
+  if ((sub === 'apply' || sub === 'reject') && !p) throw new Error(`Không có đề xuất ${positionals[1] ?? '(thiếu mã)'} — xem: ccoding learn ls`);
+  if (sub === 'apply') {
+    const buf = registry.buffers.get(p!.buffer);
+    if (!buf) throw new Error(`Không có bộ đệm ${p!.buffer}`);
+    const file = applyProposal(p!, buf, localDir, registry.departments.keys(), 'cli');
+    saveQueue(config.dataDir, q);
+    logs.write({ level: 'info', kind: 'learn.apply', msg: `Áp đề xuất ${p!.id} (${p!.type}) vào bộ đệm ${buf.id}`, data: { id: p!.id, kind: p!.kind, type: p!.type, buffer: buf.id } });
+    console.log(c.green(`✓ Đã áp ${p!.id} vào ${file}`));
+    return;
+  }
+  if (sub === 'reject') {
+    rejectProposal(p!, 'cli', values.reason);
+    saveQueue(config.dataDir, q);
+    logs.write({ level: 'info', kind: 'learn.reject', msg: `Từ chối đề xuất ${p!.id}`, data: { id: p!.id, kind: p!.kind } });
+    console.log(`Đã từ chối ${p!.id} — chỉ mở lại khi số nhiệm vụ gặp lỗi tăng gấp đôi (${p!.count} → ${2 * p!.count}).`);
+    return;
+  }
+  throw new Error('Cú pháp: ccoding learn [scan | ls [--all] | apply <mã> | reject <mã> [--reason …]]');
 }
 
 async function cmdBuffer(args: string[]): Promise<void> {
@@ -1049,6 +1102,8 @@ async function main(): Promise<void> {
       return cmdBuffer(rest);
     case 'mcp':
       return cmdMcp(rest);
+    case 'learn':
+      return cmdLearn(rest);
     case undefined:
     case 'help':
     case '--help':

@@ -150,3 +150,23 @@ Dựa trên các bài đã đọc (nguồn ở cuối):
 - Manus, [Context Engineering for AI Agents: Lessons from Building Manus](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus).
 - Cognition, [Don't Build Multi-Agents](https://cognition.com/blog/dont-build-multi-agents).
 - Drew Breunig, [How Long Contexts Fail](https://www.dbreunig.com/2025/06/22/how-contexts-fail-and-how-to-fix-them.html) và [How to Fix Your Context](https://www.dbreunig.com/2025/06/26/how-to-fix-your-context.html).
+
+## Vòng học: lỗi lặp lại → đề xuất → duyệt → áp
+
+Luật bằng mã, model không tự sửa bộ đệm. CCoding quét lịch sử nhiệm vụ (`ccoding learn scan`, nút **↻ Quét** trên trang 🧠 Bộ đệm, hoặc máy chủ tự quét mỗi `learning.scanHours` giờ, mặc định 24) và gom **tín hiệu lỗi** đã lưu trong `task.json`, không gọi model:
+
+| Tín hiệu | Nguồn |
+|---|---|
+| `check:<id>` | vấn đề review do kiểm tra máy của bộ đệm thêm (`[id] …`) |
+| `review-unverified` | reviewer có quyền chạy lệnh mà không chạy lệnh kiểm tra nào |
+| `regression` | lệnh kiểm tra đạt ở baseline, hỏng sau cùng |
+| `accept-unbacked` | tiêu chí CTO "Đạt" bị hạ vì không có bằng chứng máy |
+| `fake-source` | DOI/URL CCoding kiểm là không tồn tại |
+| `issue:<loại>` | vấn đề review mức major/blocker phân loại bằng regex: mã giữ chỗ, thiếu test, chưa kiểm chứng, nguồn, lệch yêu cầu (vấn đề không thuộc loại nào thì bỏ qua) |
+
+Loại lỗi gặp ở **≥ `learning.minTasks` (3) nhiệm vụ khác nhau trong `learning.days` (30) ngày** của một phòng thành **đề xuất**, lấy từ **mẫu cố định** trong `src/learn.ts` (không chép đề bài, báo cáo hay lời review — bộ đệm đi vào prompt của mọi nhiệm vụ của phòng, kể cả dự án khác; đề xuất chỉ giữ mã nhiệm vụ làm bằng chứng). Lượt bench không tính.
+- Mẫu có kiểm tra máy (kèm fixture) mà bộ đệm của phòng chưa có ⇒ đề xuất **kiểm tra máy**, áp vào ở mức chạy thử 7 ngày (`majorFrom`). Không thì ⇒ đề xuất **bài học** (một dòng có ngày trong mục "Bài học").
+- **Tom duyệt**: `ccoding learn ls`, `ccoding learn apply <mã>`, `ccoding learn reject <mã> --reason …`, hoặc nút ✓ Áp / ✗ Từ chối trên trang Bộ đệm. Áp = mã ghi bản sửa trên máy `data/buffers/<id>.md` qua cùng đường kiểm tra như sửa tay (cú pháp, fixture, chặn khóa/DLCN), log `learn.apply`.
+- Đề xuất bị từ chối chỉ mở lại khi số nhiệm vụ gặp lỗi **gấp đôi** lúc từ chối. Hàng đợi: `data/learning/queue.json`.
+- Claude Code của Tom đọc được hàng đợi qua máy chủ MCP chỉ đọc của CCoding (công cụ `learning_queue`, [MCP.md](MCP.md)) nhưng không áp được.
+

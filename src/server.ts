@@ -16,6 +16,7 @@ import { listArtifacts } from './artifacts.js';
 import { describeSchedule, RoutineError } from './routines.js';
 import { verifyChainStream } from './logger.js';
 import { deniedReason } from './tools/workspace.js';
+import { applyProposal, loadQueue, rejectProposal, runScan, saveQueue } from './learn.js';
 import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, effectiveSeverity, isWaived, removeLocalBuffer, saveLocalBuffer, SECTIONS_BY_PHASE, type BufferDef } from './buffers.js';
 import type { BudgetMode, Classification, LogEntry, Phase, ProjectDef, TaskMode, ToolAccess } from './types.js';
 import type { UsageDim } from './usage.js';
@@ -769,6 +770,35 @@ export function createServer(app: App): http.Server {
       logs.write({ level: 'info', kind, msg, data: { id, chars: b?.body.length ?? 0, checks: b?.checks.length ?? 0 } });
       return b;
     };
+    // vòng học: đề xuất từ lỗi lặp lại — giám đốc duyệt rồi mã mới áp vào bộ đệm trên máy
+    if (p === '/api/learning' && req.method === 'GET') return send(res, 200, loadQueue(config.dataDir));
+    if (p === '/api/learning/scan' && req.method === 'POST') {
+      const r = runScan({ dataDir: config.dataDir, tasks: store.list(), buffers: [...registry.buffers.values()], logs }, { days: config.learning?.days, minTasks: config.learning?.minTasks, by: 'giao diện' });
+      return send(res, 200, { ...r.queue, opened: r.opened.map((x) => x.id) });
+    }
+    if ((mm = m(/^\/api\/learning\/(L-[0-9a-f]{8})\/(apply|reject)$/)) && req.method === 'POST') {
+      const q = loadQueue(config.dataDir);
+      const prop = q.proposals.find((x) => x.id === mm![1]);
+      if (!prop) throw new HttpError(404, 'Không có đề xuất');
+      if (prop.status !== 'open') throw new HttpError(409, `Đề xuất đang ở trạng thái ${prop.status}`);
+      if (mm[2] === 'apply') {
+        const buf = registry.buffers.get(prop.buffer);
+        if (!buf) throw new HttpError(404, `Không có bộ đệm ${prop.buffer}`);
+        try {
+          applyProposal(prop, buf, localBuffers, registry.departments.keys(), 'giám đốc (giao diện)');
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        saveQueue(config.dataDir, q);
+        bufferSaved(buf.id, 'learn.apply', `Áp đề xuất ${prop.id} (${prop.type}) vào bộ đệm ${buf.id}`);
+      } else {
+        const b = await readBody(req);
+        rejectProposal(prop, 'giám đốc (giao diện)', b.reason ? String(b.reason) : undefined);
+        saveQueue(config.dataDir, q);
+        logs.write({ level: 'info', kind: 'learn.reject', msg: `Từ chối đề xuất ${prop.id}`, data: { id: prop.id, kind: prop.kind } });
+      }
+      return send(res, 200, prop);
+    }
     if (p === '/api/buffers' && req.method === 'GET') {
       return send(res, 200, {
         buffers: [...registry.buffers.values()].map((b) => ({ ...bufferMeta(b), text: fs.readFileSync(b.file, 'utf8') })),

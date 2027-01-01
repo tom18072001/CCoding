@@ -36,6 +36,25 @@ ccoding mcp pin vd-ngoai  # khởi động máy chủ (không qua proxy), in tê
 
 Trước khi ghim: đọc mô tả từng công cụ (mô tả đi thẳng vào ngữ cảnh agent), chạy đánh giá bảo vệ dữ liệu cho máy chủ mới (nhà cung cấp, dữ liệu gửi đi, nơi xử lý — chuyển xuyên biên giới thì cần hồ sơ đánh giá tác động), ghi vào `docs/data-protection-assessment.md`. Đổi phiên bản máy chủ thì ghim lại.
 
+## CCoding làm máy chủ MCP chỉ đọc cho Claude Code
+
+`ccoding mcp serve` chạy CCoding như một máy chủ MCP stdio **chỉ đọc**, để Claude Code của Tom hỏi trạng thái văn phòng mà không mở giao diện:
+
+| Công cụ | Trả về |
+|---|---|
+| `list_tasks` | nhiệm vụ mới nhất trước (lọc trạng thái, dự án, cần xem): mã, trạng thái, phòng, token, cờ, tiêu đề |
+| `get_task` | chi tiết một nhiệm vụ (CC-n hoặc T-…): hạng mục, review, lệnh kiểm tra, nghiệm thu, nguồn đã kiểm, 3.000 ký tự đầu báo cáo |
+| `harness_metrics` | số đo như `ccoding baseline` (không có nội dung nhiệm vụ) |
+| `learning_queue` | đề xuất học đang chờ duyệt |
+
+Không có công cụ ghi: giao việc, hủy, áp đề xuất vẫn qua giao diện/CLI. Đầu ra đi tới model của Claude Code (nhà cung cấp ngoài), nên nhiệm vụ nhãn **Bảo mật/Hạn chế chỉ trả số liệu** (không tiêu đề, đề bài, lời review, báo cáo), mọi văn bản qua bộ che bí mật + DLCN. Đọc thẳng `task.json` mỗi lần gọi, không đổi trạng thái của máy chủ đang chạy.
+
+Đăng ký (Tom tự chạy, một lần — thay đổi cấu hình Claude Code của máy):
+
+```powershell
+claude mcp add ccoding --scope user -- node C:/Users/admin/CCoding/dist/cli.js mcp serve
+```
+
 ## Vì sao hẹp như vậy
 
 Mỗi máy chủ MCP thêm định nghĩa công cụ vào **mọi** lượt gọi (CCoding đo 28/10/2026: chặn MCP cấp người dùng giảm ngữ cảnh mỗi lượt từ ~93k xuống 7,6k token), mở một luồng dữ liệu ra ngoài không qua nhãn dữ liệu, và là đường cài lệnh cho model qua mô tả công cụ hoặc kết quả trả về. Lauren Tan và người đứng đầu dự án MCP đều xếp MCP vào vòng ngoài, mở sau khi vòng trong đáng tin (báo cáo `reports/Đánh giá harness và MCP cho CCoding.md`).

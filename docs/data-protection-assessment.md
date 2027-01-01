@@ -536,3 +536,17 @@ Không thêm luồng ra ngoài, không đổi thời hạn lưu. **Kết luận:
 **Rủi ro còn lại:** kết quả MCP là nội dung bên ngoài có thể chứa lệnh cài cho model (prompt injection). Proxy không lọc nội dung, chỉ cắt cỡ. Biện pháp hiện có: MCP chỉ cấp công cụ đọc, hook PreToolUse vẫn chặn lệnh nguy hiểm và thao tác ngoài thư mục nhiệm vụ, kiểm tra máy trên diff và nghiệm thu có bằng chứng (G1) bắt hậu quả.
 
 **Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: hai mục [Bắt buộc] ở trên. Trạng thái giao: `grants` rỗng; bật `papers` cho Phòng Nghiên cứu là quyết định của chủ dự án.
+
+## Bổ sung 01/01/2027 — G4 harness: vòng học (đề xuất từ lỗi lặp lại) và CCoding làm máy chủ MCP chỉ đọc
+
+**Thay đổi:** `src/learn.ts` quét tín hiệu lỗi trong `task.json` → hàng đợi đề xuất `data/learning/queue.json` → Tom duyệt (CLI/giao diện) → mã áp vào `data/buffers/`; máy chủ quét định kỳ (`learning.scanHours`, mặc định 24 giờ, không gọi model); `ccoding mcp serve` (list_tasks, get_task, harness_metrics, learning_queue — chỉ đọc). Chi tiết: [BUFFERS.md](BUFFERS.md) mục *Vòng học*, [MCP.md](MCP.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| `data/learning/queue.json` | Loại lỗi, phòng, **mã** nhiệm vụ, số đếm, văn bản đề xuất từ **mẫu cố định** | Nội bộ | Dữ liệu khác | Không chép đề bài, tiêu đề, báo cáo hay lời review (test giữ). Trong `data/` (bị `.gitignore`). Log `learn.scan/apply/reject` chỉ ghi mã đề xuất, loại, id bộ đệm (DET-04) |
+| Áp đề xuất → `data/buffers/<id>.md` | Bài học/kiểm tra máy theo mẫu | Nội bộ | Dữ liệu khác | Đi qua `saveLocalBuffer` như sửa tay: kiểm cú pháp, fixture, chặn chuỗi giống khóa/DLCN. Chỉ áp khi Tom bấm/ra lệnh — máy chủ quét định kỳ **không** áp (GOV: người duyệt). Giảm rủi ro còn lại của bộ đệm (28/12/2026): nội dung tự động không mang thông tin dự án |
+| `ccoding mcp serve` → Claude Code của Tom → nhà cung cấp model | Tiêu đề, trạng thái, lời review, phần đầu báo cáo của nhiệm vụ **Công khai/Nội bộ**; chỉ số liệu với nhiệm vụ **Bảo mật/Hạn chế** | Theo nhãn nhiệm vụ | Có thể chứa DLCN trong báo cáo → **đã che** | **Luồng ra ngoài mới, do Tom chủ động bật** (đăng ký máy chủ trong Claude Code). Cùng quy tắc với runtime ngoài của CCoding: nhãn Bảo mật/Hạn chế không gửi nội dung (test giữ); văn bản qua `redact` (bí mật + DLCN) — PRE-04, PRE-06. Chỉ đọc, không công cụ ghi (IAM: AI không vượt quyền người dùng). Chạy trên máy Tom qua stdio, không mở cổng mạng. **[Bắt buộc]** Chỉ đăng ký ở phạm vi người dùng trên máy của Tom, không đưa vào `.mcp.json` của repo dự án (người khác mở repo sẽ đọc được nhiệm vụ) |
+
+Không đổi thời hạn lưu. Chuyển xuyên biên giới: nội dung nhiệm vụ Công khai/Nội bộ đã được phép tới runtime ngoài (Claude Code) theo đánh giá trước; đường MCP không mở rộng nhãn nào.
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: mục [Bắt buộc] ở trên.

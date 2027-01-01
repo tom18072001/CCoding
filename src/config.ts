@@ -152,6 +152,8 @@ export interface Config {
     /** P8: số nhiệm vụ trước của cùng dự án đưa vào pha lập kế hoạch (tóm tắt, nhánh, kiểm tra, việc còn mở). Mặc định 3; 0 = tắt. */
     projectHistory?: number;
   };
+  /** Vòng học (docs/BUFFERS.md): quét lỗi lặp lại thành đề xuất chờ duyệt. scanHours = chu kỳ quét của máy chủ (0 = tắt). */
+  learning?: { scanHours?: number; days?: number; minTasks?: number };
   /** MCP theo vai (docs/MCP.md): máy chủ được phép + ai được cấp. Mặc định không cấp cho ai. */
   mcp?: McpConfig;
   /** Công cụ workspace cho agent (đọc/ghi file, chạy lệnh) — xem docs/TOOLS.md. */
@@ -299,6 +301,7 @@ const BUILTIN: Omit<Config, 'root'> = {
     toolInputBudget: { plan: 100000, finalize: 50000, execute: 800000, review: 200000, revise: 300000, synthesize: 60000, accept: 120000 },
     maxContinuations: 2,
   },
+  learning: { scanHours: 24, days: 30, minTasks: 3 },
   mcp: {
     // máy chủ dựng sẵn: tra bài báo OpenAlex (chỉ đọc) — bật bằng "grants": { "research": ["papers"] }
     servers: { papers: { builtin: 'papers', network: true, classifications: ['public', 'internal'], maxResultChars: 20000 } },
