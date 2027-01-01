@@ -460,6 +460,29 @@ export function outsideLinks(root: string, maxDepth = 8): string[] {
   return out;
 }
 
+/**
+ * Dọn thư mục worktree còn sót sau khi `git worktree remove` báo xong (Git for Windows để sót điểm nối, kể cả điểm nối hỏng). Gỡ mọi
+ * liên kết trước — gỡ liên kết không đụng tới thư mục đích — rồi mới xóa đệ quy, nên không bao giờ xóa xuyên junction ra ngoài.
+ * Không còn gì → undefined; còn → ghi chú (đã xóa nốt / giữ lại vì sao).
+ */
+export function removeLeftover(dir: string): string | undefined {
+  if (!fs.existsSync(dir)) return undefined;
+  let left: string;
+  try {
+    left = fs.readdirSync(dir).join(', ').slice(0, 120) || 'rỗng';
+  } catch {
+    left = '?';
+  }
+  const stuck = unlinkAll(outsideLinks(dir));
+  if (stuck.length) return `git báo đã gỡ worktree nhưng thư mục còn (${left}); chưa gỡ được liên kết ${stuck.map((l) => path.relative(dir, l)).join(', ').slice(0, 120)} — giữ lại`;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (e) {
+    return `git báo đã gỡ worktree nhưng thư mục còn (${left}), xóa nốt lỗi: ${(e as Error).message.slice(0, 120)}`;
+  }
+  return `git báo đã gỡ worktree nhưng thư mục còn (${left}) — đã xóa nốt`;
+}
+
 /** Gỡ các liên kết (chỉ gỡ liên kết, không đụng thư mục đích). Trả về liên kết gỡ không được. */
 function unlinkAll(links: string[]): string[] {
   const failed: string[] = [];
@@ -523,26 +546,9 @@ export function archiveRun(benchDir: string, run: Pick<BenchRun, 'key'>, task: P
       const rm = git(repo, ['worktree', 'remove', '--force', wt], 120_000);
       if (!rm.ok) notes.push(`gỡ worktree chưa được: ${rm.out.slice(0, 160)}`);
       else {
-        // Git for Windows (CI windows-latest) có lúc báo gỡ xong mà thư mục worktree còn lại — xóa nốt, vẫn không đi xuyên liên kết ra ngoài
-        if (fs.existsSync(wt)) {
-          const left = (() => {
-            try {
-              return fs.readdirSync(wt).join(', ').slice(0, 120) || 'rỗng';
-            } catch {
-              return '?';
-            }
-          })();
-          const links = outsideLinks(wt);
-          if (links.length) notes.push(`git báo đã gỡ worktree nhưng thư mục còn, có liên kết trỏ ra ngoài (${links.map((l) => path.relative(wt, l)).join(', ').slice(0, 120)}) — giữ lại`);
-          else {
-            try {
-              fs.rmSync(wt, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-              notes.push(`git báo đã gỡ worktree nhưng thư mục còn (${left}) — đã xóa nốt`);
-            } catch (e) {
-              notes.push(`git báo đã gỡ worktree nhưng thư mục còn (${left}), xóa nốt lỗi: ${(e as Error).message.slice(0, 120)}`);
-            }
-          }
-        }
+        // Git for Windows (CI windows-latest) có lúc báo gỡ xong mà thư mục còn: để sót điểm nối bên trong (đích đã bị xóa) — dọn nốt
+        const left = removeLeftover(wt);
+        if (left) notes.push(left);
         const br = git(repo, ['branch', '-D', task.branch], 30_000);
         if (!br.ok) notes.push(`xóa nhánh chưa được: ${br.out.slice(0, 160)}`);
       }

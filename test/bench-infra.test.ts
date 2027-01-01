@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { archiveRun, createBench, infraFailure, loadState, outsideLinks, parseSpec, quotaResetAt, reportMarkdown, runBench, runtimeDrift, summarize, type BenchClient, type BenchEvent, type BenchRun, type BenchState, type RunMetrics } from '../src/bench.js';
+import { archiveRun, createBench, infraFailure, loadState, outsideLinks, parseSpec, quotaResetAt, removeLeftover, reportMarkdown, runBench, runtimeDrift, summarize, type BenchClient, type BenchEvent, type BenchRun, type BenchState, type RunMetrics } from '../src/bench.js';
 import { git } from '../src/git.js';
 import type { CallRow } from '../src/kpi.js';
 import type { Task, TaskStatus } from '../src/types.js';
@@ -305,6 +305,27 @@ function state0806(): BenchState {
   const runs: BenchRun[] = rows.map(([key, metrics]) => ({ key, variant: key[0], repeat: Number(key[2]), status: metrics.status === 'done' ? 'done' : 'failed', overlap: [], metrics, taskId: `T-${key}` }));
   return { version: 1, id: '20270101-0806-ab-nd57-3d', spec, specHash: '', createdAt: '', updatedAt: '', status: 'done', runs };
 }
+
+test('removeLeftover: thư mục worktree còn sót (Git for Windows để lại điểm nối hỏng) — gỡ liên kết trước rồi xóa, không đụng thư mục đích ở ngoài', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-bench-leftover-'));
+  try {
+    const wt = path.join(root, 'wt');
+    const shared = path.join(root, 'shared');
+    fs.mkdirSync(path.join(shared, 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(shared, 'pkg', 'index.js'), 'giữ');
+    fs.mkdirSync(path.join(wt, 'app'), { recursive: true });
+    fs.mkdirSync(path.join(wt, 'lib'));
+    fs.symlinkSync(path.join(wt, 'lib'), path.join(wt, 'app', 'trong'), 'junction');
+    fs.rmdirSync(path.join(wt, 'lib')); // đích đã bị git xóa → điểm nối hỏng, đúng như CI 01/01/2027
+    fs.symlinkSync(shared, path.join(wt, 'node_modules'), 'junction'); // còn liên kết ra ngoài: gỡ liên kết, giữ nội dung đích
+    assert.equal(removeLeftover(path.join(root, 'khong-co')), undefined);
+    assert.match(removeLeftover(wt) ?? '', /\(app, node_modules\) — đã xóa nốt/);
+    assert.ok(!fs.existsSync(wt));
+    assert.equal(fs.readFileSync(path.join(shared, 'pkg', 'index.js'), 'utf8'), 'giữ', 'thư mục đích ở ngoài còn nguyên');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('bench kết luận: lượt hỏng vì hạn mức (0 công cụ, <synthetic>) không bị tính là chất lượng kém; cờ "cần xem" không so với biến thể một agent; gốc 1 lượt hợp lệ thì chưa đổi mặc định', () => {
   const st = state0806();
