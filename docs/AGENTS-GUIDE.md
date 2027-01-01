@@ -59,7 +59,7 @@ Hồ sơ phải nói rõ cách dùng công cụ: đọc repo trước khi đề 
 
 Trưởng phòng thêm `## Cách phân rã nhiệm vụ`; reviewer thêm `## Tiêu chí review`; điều phối viên thêm `## Quy tắc định tuyến`.
 
-**Vai trò `cto`** (một agent, `department: office`, không thuộc phòng ban làm việc nào — vd. `agents/cto.md`): chạy pha **nghiệm thu** (`accept`) sau khi mọi phòng tổng hợp xong, chỉ có công cụ đọc. Mẫu đầu ra bắt đầu `## Tóm tắt`, có `## Tiêu chí nghiệm thu` (bảng Tiêu chí · Kết quả · Bằng chứng); bộ điều phối tự thêm khối JSON kết luận. Không có agent `cto` thì bỏ qua nghiệm thu; tắt theo nhiệm vụ bằng `options.acceptance: false` hoặc mặc định `defaults.acceptance: false`.
+**Vai trò `cto`** (một agent, `department: office`, không thuộc phòng ban làm việc nào — vd. `agents/cto.md`): chạy pha **nghiệm thu** (`accept`) sau khi mọi phòng tổng hợp xong, chỉ có công cụ đọc. Mẫu đầu ra bắt đầu `## Tóm tắt`, có `## Tiêu chí nghiệm thu` (bảng Tiêu chí · Kết quả · Bằng chứng); bộ điều phối tự thêm khối JSON kết luận. Không có agent `cto` thì bỏ qua nghiệm thu; tắt theo nhiệm vụ bằng `options.acceptance: false` hoặc mặc định `defaults.acceptance: false`. Tiêu chí "Đạt" mà bằng chứng không trỏ tới lệnh đã chạy, tệp có thật hay nguồn đã mở thì bộ điều phối hạ xuống "Chưa kiểm được" (`docs/TOOLS.md`, mục *Nghiệm thu phải có bằng chứng máy*).
 
 Ở pha họp, hệ thống có thể chỉ gửi `## Sứ mệnh` và `## Chuyên môn & kỹ năng` để tiết kiệm token — hai mục này phải hiểu được khi đứng riêng và nên đặt trước mọi khối code.
 

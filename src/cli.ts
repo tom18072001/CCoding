@@ -7,7 +7,8 @@ import { loadConfig, type Config } from './config.js';
 import { Herdr, type LogGroup } from './herdr.js';
 import { LogStore, verifyChain } from './logger.js';
 import { Registry } from './registry.js';
-import { appendLesson, bufferBlock, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
+import { appendLesson, bufferBlock, enforcementTable, lintDiff, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
+import { addedLines } from './git.js';
 import { RuntimeManager } from './runtimes/index.js';
 import { toRuntimeError } from './runtimes/errors.js';
 import { createServer } from './server.js';
@@ -65,9 +66,10 @@ ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
 ${c.bold('Bộ đệm (chỉ dẫn thường trực theo phòng — docs/BUFFERS.md)')}
   buffer [ls]                                Danh sách bộ đệm, phòng áp dụng, số kiểm tra máy, bản mặc định hay bản sửa trên máy
   buffer show <phòng> [--phase plan]         Phần bộ đệm agent của phòng nhận ở một pha (route|plan|discuss|finalize|execute|revise|review|synthesize|accept)
-  buffer check                               Kiểm tra cú pháp mọi bộ đệm (mã thoát 1 khi lỗi)
+  buffer check                               Kiểm tra cú pháp mọi bộ đệm và mẫu fixture của từng kiểm tra (mã thoát 1 khi lỗi)
+  buffer table                               Bảng luật ↔ cơ chế: chỉ dẫn bắt buộc nào có kiểm tra máy (báo cáo/diff), mức, fixture, ngoại lệ
   buffer lesson <id> "<bài học>"             Thêm một dòng bài học (có ngày) — lưu vào data/buffers/<id>.md
-  buffer lint <tệp> --dept <phòng> [--title "<hạng mục>"] [--runner]   Chạy thử kiểm tra máy của bộ đệm trên một tệp sản phẩm
+  buffer lint <tệp> --dept <phòng> [--title "<hạng mục>"] [--runner] [--diff <worktree> --base <ref>]   Chạy thử kiểm tra máy của bộ đệm trên một tệp báo cáo và/hoặc diff của worktree
 
 ${c.bold('Nhân sự & dự án')}
   agents [--dept id]                         Danh sách agent theo phòng ban
@@ -927,18 +929,28 @@ async function cmdBuffer(args: string[]): Promise<void> {
     return;
   }
   if (sub === 'lint') {
-    const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { dept: { type: 'string' }, title: { type: 'string', default: '' }, runner: { type: 'boolean', default: false } } });
+    const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { dept: { type: 'string' }, title: { type: 'string', default: '' }, runner: { type: 'boolean', default: false }, diff: { type: 'string' }, base: { type: 'string' } } });
     const file = positionals[0];
-    if (!file || !fs.existsSync(file)) throw new Error('Cần đường dẫn tệp sản phẩm: ccoding buffer lint <tệp> --dept <phòng>');
+    if (!values.diff && (!file || !fs.existsSync(file))) throw new Error('Cần đường dẫn tệp sản phẩm: ccoding buffer lint <tệp> --dept <phòng> (hoặc --diff <worktree> --base <ref>)');
     if (!values.dept || !registry.departments.has(values.dept)) throw new Error(`Cần --dept: ${[...registry.departments.keys()].join(' | ')}`);
     const checks = registry.buffersFor(values.dept).flatMap((b) => b.checks);
-    const found = lintOutput(fs.readFileSync(file, 'utf8'), checks, { title: values.title ?? '', canRun: values.runner });
-    if (!found.length) console.log(c.green(`✓ Đạt ${checks.length} kiểm tra máy`));
+    const target = { title: values.title ?? '', canRun: values.runner };
+    const found = [
+      ...(file ? lintOutput(fs.readFileSync(file, 'utf8'), checks, target) : []),
+      ...(values.diff ? lintDiff(addedLines(path.resolve(values.diff), values.base ?? 'HEAD'), checks, target) : []),
+    ];
+    const n = checks.filter((x) => (file && x.on === 'report') || (values.diff && x.on === 'diff')).length;
+    if (!found.length) console.log(c.green(`✓ Đạt ${n} kiểm tra máy`));
     for (const f of found) console.log(`${f.severity === 'major' ? c.red('✗ major') : c.yellow('△ minor')} ${c.bold(f.check)} — ${f.message}${f.sample ? c.gray(`\n    trích: ${f.sample}`) : ''}`);
     if (found.some((f) => f.severity === 'major')) process.exitCode = 1;
     return;
   }
-  throw new Error(`Lệnh buffer không rõ: ${sub} (ls | show | check | lesson | lint)`);
+  if (sub === 'table') {
+    for (const e of bufErrors) console.log(c.red(`✗ ${e}`));
+    console.log(enforcementTable([...registry.buffers.values()]));
+    return;
+  }
+  throw new Error(`Lệnh buffer không rõ: ${sub} (ls | show | check | lesson | lint | table)`);
 }
 
 async function main(): Promise<void> {

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deniedReason } from './workspace.js';
+import { FAST_CHECK_FILES, runFastChecks } from './fastcheck.js';
 import { gitReadCommandReason, outsidePathReason, pathInside, toolKind } from './shell-policy.js';
 
 export interface GuardConfig {
@@ -20,6 +21,9 @@ export interface GuardConfig {
   readsBeforeWrite?: number;
   /** Tệp JSON giữ bộ đếm giữa các lần hook chạy trong một lượt gọi. */
   state?: string;
+  /** Hook PostToolUse (`--post`): lệnh kiểm tra nhanh của dự án chạy sau mỗi lần Edit/Write tệp mã. */
+  fastChecks?: string[];
+  fastCheckTimeoutSec?: number;
 }
 
 export interface HookInput {
@@ -110,6 +114,17 @@ function saveState(file: string | undefined, st: GuardState): void {
   }
 }
 
+const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+/** PostToolUse: sau khi Claude ghi tệp mã trong thư mục nhiệm vụ, chạy kiểm tra nhanh; trả thông báo lỗi (hook thoát 2 → Claude đọc được). */
+export async function postCheck(input: HookInput, cfg: GuardConfig): Promise<string | undefined> {
+  if (!cfg.fastChecks?.length || !WRITE_TOOLS.has(input.tool_name ?? '')) return undefined;
+  const ti = input.tool_input ?? {};
+  const p = String(ti.file_path ?? ti.notebook_path ?? ti.path ?? '');
+  if (!p || !FAST_CHECK_FILES.test(p) || !pathInside(cfg.root, p)) return undefined;
+  return runFastChecks(cfg.fastChecks, cfg.root, { deny: cfg.deny, timeoutSec: cfg.fastCheckTimeoutSec ?? 60 });
+}
+
 async function main(): Promise<void> {
   let cfg: GuardConfig;
   try {
@@ -126,6 +141,14 @@ async function main(): Promise<void> {
   } catch {
     process.stderr.write('CCoding guard: sự kiện không đọc được — chặn để an toàn');
     process.exit(2);
+  }
+  if (process.argv.includes('--post')) {
+    const msg = await postCheck(input, cfg).catch(() => undefined);
+    if (msg) {
+      process.stderr.write(`CCoding: ${msg}`);
+      process.exit(2);
+    }
+    process.exit(0);
   }
   const why = guardDecision(input, cfg);
   if (why) {

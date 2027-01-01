@@ -38,7 +38,15 @@ export function claudeArgs(cfg: RuntimeConfig, req: RunRequest, model: string): 
     // của dự án + chặn tạo/chuyển nhánh) và giữ mọi thao tác tệp trong thư mục làm việc của nhiệm vụ.
     const policy = req.toolPolicy;
     const guard = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'claude-guard.js').replace(/\\/g, '/');
-    const settings = { hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `node "${guard}"`, timeout: 15 }] }] } };
+    const fast = policy?.fastChecks?.length ? policy.fastChecks : undefined;
+    const fastTimeout = policy?.fastCheckTimeoutSec ?? 60;
+    const settings = {
+      hooks: {
+        PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `node "${guard}"`, timeout: 15 }] }],
+        // kiểm tra nhanh của dự án sau mỗi lần ghi tệp mã: đạt thì im lặng, lỗi thì thoát 2 và Claude đọc lỗi ngay trong lượt
+        ...(fast ? { PostToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: `node "${guard}" --post`, timeout: fast.length * fastTimeout + 15 }] }] } : {}),
+      },
+    };
     args.push('--settings', JSON.stringify(settings));
     env.CCODING_GUARD = JSON.stringify({
       root: policy?.root ?? req.cwd,
@@ -49,6 +57,8 @@ export function claudeArgs(cfg: RuntimeConfig, req: RunRequest, model: string): 
       // giới hạn khảo sát như vòng công cụ của CCoding: chỉ ở pha phải tạo sản phẩm bằng tệp (thực thi/sửa)
       readsBeforeWrite: policy?.expectWrites && policy.guardState ? policy.readsBeforeWrite ?? 0 : 0,
       state: policy?.guardState,
+      fastChecks: fast,
+      fastCheckTimeoutSec: fast ? fastTimeout : undefined,
     });
     // cắt đầu ra lệnh shell (kết quả công cụ bị gửi lại ở mọi lượt sau) — chỉ khi nhiệm vụ/cấu hình đặt (benchtest trước khi đổi mặc định)
     if (policy?.bashMaxOutput && policy.bashMaxOutput > 0) env.BASH_MAX_OUTPUT_LENGTH = String(Math.floor(policy.bashMaxOutput));

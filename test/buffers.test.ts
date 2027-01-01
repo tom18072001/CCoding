@@ -6,7 +6,8 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { ROOT } from '../src/config.js';
 import { Registry } from '../src/registry.js';
-import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, bufferSection, lintOutput, loadBuffers, parseBuffer, SECTIONS_BY_PHASE, validateBufferText } from '../src/buffers.js';
+import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, bufferSection, checkFixtures, effectiveSeverity, enforcementTable, fixtureDiff, isWaived, lintDiff, lintOutput, loadBuffers, parseBuffer, SECTIONS_BY_PHASE, validateBufferText } from '../src/buffers.js';
+import { addedLines, git } from '../src/git.js';
 import { routePrompt } from '../src/prompts.js';
 import { createServer } from '../src/server.js';
 import { testApp } from './helpers.js';
@@ -214,4 +215,132 @@ test('kiểm tra "unlessVerified": bỏ qua khi đã có bằng chứng chạy t
   const noCheck = '## Tóm tắt\nĐã thêm endpoint /users.';
   assert.deepEqual(lintOutput(noCheck, product, { title: 'Thêm endpoint API', canRun: true }).map((f) => f.check), ['co-kiem-chung']);
   assert.deepEqual(lintOutput(noCheck, product, { title: 'Thêm endpoint API', canRun: true, verified: true }), [], 'đã có lệnh kiểm tra chạy thật → không đòi lời khai');
+});
+
+test('mỗi kiểm tra máy trong repo có mẫu fixture: mẫu fail bị bắt, mẫu pass không bị bắt', () => {
+  const r = reg();
+  for (const b of r.buffers.values()) {
+    for (const c of b.checks) assert.ok(c.fixtures && c.fixtures.fail.length, `${b.id}/${c.id} thiếu mẫu fixture fail (lỗi thật mà kiểm tra phải bắt)`);
+    assert.deepEqual(checkFixtures(b), [], `${b.id}: mẫu fixture không khớp`);
+    // bản repo phải lưu lại được qua trang Bộ đệm (mẫu fixture không được giống khóa bí mật / dữ liệu cá nhân)
+    assert.doesNotThrow(() => validateBufferText(b.id, fs.readFileSync(b.file, 'utf8'), r.departments.keys()), b.id);
+  }
+  // fixture sai → lỗi khi nạp và không lưu được
+  const bad = "---\nid: sai\napplies: [dev]\nchecks:\n  - id: k\n    forbid: 'XYZ'\n    message: m\n    fixtures:\n      fail: ['không có gì']\n      pass: ['XYZ']\n---\n## Chỉ dẫn bắt buộc\n1. x\n";
+  const errs = checkFixtures(parseBuffer('sai.md', bad));
+  assert.equal(errs.length, 2);
+  assert.match(errs[0], /KHÔNG bắt mẫu fail #1/);
+  assert.match(errs[1], /bắt nhầm mẫu pass #1/);
+  assert.throws(() => validateBufferText('sai', bad, ['dev']), /Mẫu fixture không khớp/);
+  assert.throws(() => parseBuffer('x.md', "---\nid: x\napplies: [dev]\nchecks:\n  - id: k\n    forbid: 'a'\n    fixtures:\n      pass: ['b']\n---\n"), /ít nhất một mẫu fail/);
+});
+
+test('kiểm tra trên diff: forbid/require theo tệp khớp paths, trích tệp:dòng; kiểm tra báo cáo và diff không lẫn nhau', () => {
+  const b = parseBuffer(
+    'd.md',
+    "---\nid: d\napplies: [dev]\nchecks:\n  - id: no-skip\n    on: diff\n    paths: '\\.test\\.ts$'\n    forbid: 'it\\.skip\\('\n    severity: major\n    message: Tắt test\n  - id: has-test\n    on: diff\n    paths: '\\.test\\.ts$'\n    require: '\\S'\n    when: 'sửa lỗi'\n    message: Thiếu test\n  - id: report\n    require: 'Tóm tắt'\n    message: Thiếu tóm tắt\n---\n",
+  );
+  const files = [
+    { file: 'src/a.ts', added: [{ line: 3, text: "it.skip('không phải tệp test')" }] },
+    { file: 'test/a.test.ts', added: [{ line: 10, text: 'it(1)' }, { line: 11, text: "it.skip('x', () => {})" }] },
+  ];
+  const f = lintDiff(files, b.checks, { title: 'Sửa lỗi đăng nhập' });
+  assert.deepEqual(f.map((x) => x.check), ['no-skip']);
+  assert.equal(f[0].sample, "test/a.test.ts:11: it.skip('x', () => {})");
+  assert.deepEqual(lintDiff([{ file: 'src/a.ts', added: [{ line: 1, text: 'x' }] }], b.checks, { title: 'Sửa lỗi đăng nhập' }).map((x) => x.check), ['has-test']);
+  assert.deepEqual(lintDiff([], b.checks, { title: 'Thêm tính năng' }), [], 'when không khớp → không đòi test');
+  assert.deepEqual(lintOutput('không có gì', b.checks, { title: '' }).map((x) => x.check), ['report'], 'lintOutput chỉ chạy kiểm tra báo cáo');
+  assert.deepEqual(fixtureDiff('# file: a/b.py\nx = 1\ny'), [{ file: 'a/b.py', added: [{ line: 1, text: 'x = 1' }, { line: 2, text: 'y' }] }]);
+  assert.throws(() => parseBuffer('e.md', "---\nid: e\napplies: [dev]\nchecks:\n  - id: k\n    section: 'X'\n    each: 'y'\n    on: diff\n---\n"), /chỉ dùng cho báo cáo/);
+  assert.throws(() => parseBuffer('e.md', "---\nid: e\napplies: [dev]\nchecks:\n  - id: k\n    require: 'X'\n    paths: 'y'\n---\n"), /paths chỉ dùng với on: diff/);
+});
+
+test('kiểm tra mới chạy thử mức minor tới majorFrom; ngoại lệ có lý do + hạn + người duyệt, hết hạn thì chạy lại và cảnh báo', () => {
+  const src = (extra: string) => `---\nid: t\napplies: [dev]\nchecks:\n  - id: k\n    forbid: 'XYZ'\n    severity: major\n    message: m\n${extra}---\n## Chỉ dẫn bắt buộc\n1. Không XYZ.\n`;
+  const trial = parseBuffer('t.md', src("    majorFrom: 2027-01-08\n")).checks[0];
+  assert.equal(effectiveSeverity(trial, new Date('2027-01-07T12:00:00Z')), 'minor');
+  assert.equal(effectiveSeverity(trial, new Date('2027-01-08T00:00:00Z')), 'major');
+  assert.equal(lintOutput('XYZ', [trial], { title: '' }, new Date('2027-01-02'))[0].severity, 'minor');
+  assert.throws(() => parseBuffer('t.md', src("    waive:\n      until: 2027-02-01\n      by: Tom\n")), /cần reason/);
+  const w = parseBuffer('t.md', src("    rule: 1\n    waive:\n      reason: repo cũ còn XYZ, dọn ở CC-120\n      until: 2027-02-01\n      by: Tom\n")).checks[0];
+  assert.equal(isWaived(w, new Date('2027-02-01T23:00:00Z')), true);
+  assert.equal(isWaived(w, new Date('2027-02-02T00:00:00Z')), false);
+  assert.deepEqual(lintOutput('XYZ', [w], { title: '' }, new Date('2027-01-15')), [], 'đang miễn');
+  assert.equal(lintOutput('XYZ', [w], { title: '' }, new Date('2027-03-01')).length, 1, 'hết hạn → chạy lại');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-waive-'));
+  try {
+    fs.writeFileSync(path.join(dir, 't.md'), src("    waive:\n      reason: r\n      until: 2020-01-01\n      by: Tom\n"));
+    assert.ok(loadBuffers(dir).warnings.some((x) => /ngoại lệ của kiểm tra k đã hết hạn 2020-01-01/.test(x)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const table = enforcementTable([parseBuffer('t.md', src("    rule: 1\n    majorFrom: 2027-01-08\n"))], new Date('2027-01-02'));
+  assert.match(table, /\| t \| 1\. Không XYZ\. \| `k` — regex trên báo cáo \| minor \(thử, major từ 2027-01-08\) \| \*\*thiếu\*\* \|/);
+  assert.match(enforcementTable(reg().buffersFor('dev')), /chỉ văn bản \(model tự theo\)/);
+});
+
+test('addedLines: dòng thêm so với commit gốc, gồm thay đổi chưa commit và tệp mới; bỏ .ccoding/ và tệp nhị phân', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-added-'));
+  try {
+    const g = (...a: string[]) => assert.ok(git(repo, a).ok, a.join(' '));
+    g('init', '-q', '-b', 'main');
+    g('config', 'user.email', 'b@x');
+    g('config', 'user.name', 'b');
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'một\nhai\nba\n');
+    g('add', '.');
+    g('commit', '-qm', 'gốc');
+    const base = git(repo, ['rev-parse', 'HEAD']).out.trim();
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'một\nHAI MỚI\nba\nbốn\n');
+    g('commit', '-qam', 'đã commit');
+    fs.appendFileSync(path.join(repo, 'a.ts'), 'năm chưa commit\n');
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.writeFileSync(path.join(repo, 'src', 'moi.ts'), 'x\ny\n');
+    fs.mkdirSync(path.join(repo, '.ccoding'));
+    fs.writeFileSync(path.join(repo, '.ccoding', 'ghi-chu.md'), 'bỏ qua\n');
+    fs.writeFileSync(path.join(repo, 'anh.bin'), Buffer.from([1, 0, 2]));
+    const out = addedLines(repo, base);
+    const a = out.find((f) => f.file === 'a.ts');
+    assert.deepEqual(a?.added, [{ line: 2, text: 'HAI MỚI' }, { line: 4, text: 'bốn' }, { line: 5, text: 'năm chưa commit' }]);
+    assert.deepEqual(out.find((f) => f.file === 'src/moi.ts')?.added.map((x) => x.text), ['x', 'y', '']);
+    assert.ok(!out.some((f) => f.file.startsWith('.ccoding') || f.file === 'anh.bin'));
+    assert.deepEqual(addedLines(repo, undefined), []);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('nhiệm vụ thật: kiểm tra trên diff bắt mã giữ chỗ trong worktree (dù báo cáo sạch) → không duyệt, có nhật ký', async () => {
+  const app = testApp({ reviewRejectRate: 0 });
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-diffcheck-'));
+  try {
+    const g = (...a: string[]) => assert.ok(git(repo, a).ok, a.join(' '));
+    g('init', '-q', '-b', 'main');
+    g('config', 'user.email', 'b@x');
+    g('config', 'user.name', 'b');
+    // "lệnh kiểm tra" của dự án giả lập agent để lại tệp mã có chú thích giữ chỗ trong worktree
+    fs.writeFileSync(path.join(repo, 'mk.js'), "require('fs').writeFileSync('placeholder.ts', 'export const a = 1;\\n// ... existing code unchanged\\n');\n");
+    g('add', '.');
+    g('commit', '-qm', 'gốc');
+    app.store.saveProject({ id: 'repo', name: 'Repo', department: 'dev', workspace: repo, classification: 'internal', toolAccess: 'exec', checkCommands: ['node mk.js'], createdAt: new Date().toISOString() });
+    fs.mkdirSync(path.join(app.config.dataDir, 'buffers'), { recursive: true });
+    fs.writeFileSync(
+      path.join(app.config.dataDir, 'buffers', 'thu.md'),
+      "---\nid: thu\napplies: [dev]\nchecks:\n  - id: diff-giu-cho\n    on: diff\n    paths: '\\.ts$'\n    forbid: 'existing code unchanged'\n    severity: major\n    message: Mã còn chú thích giữ chỗ.\n    fixtures:\n      fail: ['// ... existing code unchanged']\n---\n## Chỉ dẫn bắt buộc\n1. Viết đủ mã.\n",
+    );
+    app.registry.reload();
+    assert.deepEqual(app.registry.errors, []);
+    const t = app.orchestrator.submit({ brief: 'Thêm hằng số a vào module', projectId: 'repo', options: { discussionRounds: 0, maxRevisions: 1, acceptance: false } });
+    const done = await app.orchestrator.waitFor(t.id);
+    const run = done.runs[0];
+    assert.ok(run.review, done.error ?? 'có review');
+    assert.equal(run.review!.reviewerApproved, true, 'reviewer (mock) duyệt');
+    assert.equal(run.review!.approved, false, 'CCoding không duyệt vì diff còn mã giữ chỗ');
+    const issue = run.review!.issues.find((i) => i.comment.startsWith('[diff-giu-cho]'));
+    assert.ok(issue, JSON.stringify(run.review!.issues));
+    assert.match(issue!.comment, /placeholder\.ts:2: \/\/ \.\.\. existing code unchanged/);
+    assert.ok(app.logs.query({ limit: 500 }).some((e) => e.kind === 'buffer.check' && JSON.stringify(e.data ?? {}).includes('diff-giu-cho')));
+  } finally {
+    app.cleanup();
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

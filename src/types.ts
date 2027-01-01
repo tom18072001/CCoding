@@ -83,6 +83,8 @@ export interface ProjectDef {
   setupCommands?: string[];
   /** Lệnh kiểm tra CCoding tự chạy trước khi sửa, sau thực thi/sửa và đưa cho reviewer (vd. test, typecheck). */
   checkCommands?: string[];
+  /** Lệnh kiểm tra NHANH (vài giây: typecheck, lint) tự chạy sau mỗi lần agent ghi tệp mã ở pha thực thi/sửa — lỗi trả ngay cho agent. */
+  fastChecks?: string[];
   createdAt: string;
 }
 
@@ -123,6 +125,9 @@ export interface ToolPolicy {
   guardState?: string;
   /** Runtime CLI (claude-cli): cắt đầu ra lệnh shell ở N ký tự (biến BASH_MAX_OUTPUT_LENGTH của Claude Code); bỏ trống = mặc định của CLI. */
   bashMaxOutput?: number;
+  /** Lệnh kiểm tra nhanh chạy sau mỗi lần ghi tệp mã (ProjectDef.fastChecks) — chỉ pha thực thi/sửa, quyền chạy lệnh. */
+  fastChecks?: string[];
+  fastCheckTimeoutSec?: number;
 }
 
 export interface ToolCallRecord {
@@ -341,6 +346,8 @@ export interface TaskOptions {
   planApproval?: boolean;
   /** CTO nghiệm thu sau khi các phòng tổng hợp xong (mặc định theo cấu hình; việc giao riêng một agent thì bỏ qua). */
   acceptance?: boolean;
+  /** CTO: tiêu chí "Đạt" phải trỏ tới artifact máy kiểm được (lệnh đã chạy, tệp có thật, nguồn đã mở), không thì hạ "Chưa kiểm được". Mặc định bật; false để tắt. */
+  acceptEvidence?: boolean;
 }
 
 export interface AcceptanceCriterion {
@@ -365,6 +372,18 @@ export interface Acceptance {
   /** Dấu vân tay báo cáo tổng hợp lúc nghiệm thu — báo cáo viết lại thì nghiệm thu lại. */
   sig: string;
   error?: string;
+}
+
+/** Một DOI/URL CCoding đã kiểm: tồn tại thật (DOI có trong OpenAlex/doi.org, URL trả 2xx/3xx) hay không. */
+export interface RefCheck {
+  ref: string;
+  kind: 'doi' | 'url';
+  ok: boolean;
+  status?: number;
+  title?: string;
+  /** Hạng mục có nguồn này. */
+  subtasks: string[];
+  at: string;
 }
 
 export interface Attachment {
@@ -464,6 +483,8 @@ export interface Task {
   attention?: { reason: 'review' | 'checks' | 'acceptance'; detail: string; at: string };
   /** Kết luận nghiệm thu của CTO sau khi các phòng tổng hợp xong (UX-4c). */
   acceptance?: Acceptance;
+  /** Kết quả CCoding tự kiểm DOI/URL trong sản phẩm Phòng Nghiên cứu (chỉ nhãn Công khai/Nội bộ) — nguồn đã kiểm là bằng chứng cho CTO. */
+  refChecks?: RefCheck[];
   createdAt: string;
   updatedAt: string;
   startedAt?: string;

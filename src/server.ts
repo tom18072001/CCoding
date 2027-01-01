@@ -16,7 +16,7 @@ import { listArtifacts } from './artifacts.js';
 import { describeSchedule, RoutineError } from './routines.js';
 import { verifyChainStream } from './logger.js';
 import { deniedReason } from './tools/workspace.js';
-import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, removeLocalBuffer, saveLocalBuffer, SECTIONS_BY_PHASE, type BufferDef } from './buffers.js';
+import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, effectiveSeverity, isWaived, removeLocalBuffer, saveLocalBuffer, SECTIONS_BY_PHASE, type BufferDef } from './buffers.js';
 import type { BudgetMode, Classification, LogEntry, Phase, ProjectDef, TaskMode, ToolAccess } from './types.js';
 import type { UsageDim } from './usage.js';
 
@@ -138,7 +138,7 @@ function bufferMeta(b: BufferDef) {
     source: b.source,
     hasDefault: b.source === 'repo' || !!b.repoFile,
     chars: b.body.length,
-    checks: b.checks.map((c) => ({ id: c.id, label: c.label, severity: c.severity, runners: c.runners, unlessVerified: c.unlessVerified, when: c.when, kind: c.require ? 'require' : c.forbid ? 'forbid' : 'each' })),
+    checks: b.checks.map((c) => ({ id: c.id, label: c.label, severity: c.severity, effective: effectiveSeverity(c), runners: c.runners, unlessVerified: c.unlessVerified, when: c.when, on: c.on, paths: c.paths, rule: c.rule, majorFrom: c.majorFrom, waive: c.waive, waived: isWaived(c), fixtures: c.fixtures ? { fail: c.fixtures.fail.length, pass: c.fixtures.pass.length } : undefined, kind: c.require ? 'require' : c.forbid ? 'forbid' : 'each' })),
   };
 }
 
@@ -624,7 +624,8 @@ export function createServer(app: App): http.Server {
       const cmdList = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean).slice(0, 20) : undefined);
       const setupCommands = cmdList(b.setupCommands);
       const checkCommands = cmdList(b.checkCommands);
-      for (const cmd of [...(setupCommands ?? []), ...(checkCommands ?? [])]) {
+      const fastChecks = cmdList(b.fastChecks)?.slice(0, 5);
+      for (const cmd of [...(setupCommands ?? []), ...(checkCommands ?? []), ...(fastChecks ?? [])]) {
         const why = deniedReason(cmd, [...config.tools.denyCommands, ...(Array.isArray(b.denyCommands) ? b.denyCommands.map(String) : (store.project(id)?.denyCommands ?? []))], false);
         if (why) throw new HttpError(400, `Lệnh "${cmd.slice(0, 80)}" bị chặn theo chính sách an toàn: ${why}`);
       }
@@ -656,6 +657,7 @@ export function createServer(app: App): http.Server {
         denyCommands: Array.isArray(b.denyCommands) ? b.denyCommands.map(String).slice(0, 50) : existing?.denyCommands,
         setupCommands: setupCommands ?? existing?.setupCommands,
         checkCommands: checkCommands ?? existing?.checkCommands,
+        fastChecks: Array.isArray(b.fastChecks) ? (fastChecks?.length ? fastChecks : undefined) : existing?.fastChecks,
         parallelWorktrees: typeof b.parallelWorktrees === 'boolean' ? b.parallelWorktrees : existing?.parallelWorktrees,
         planApproval: typeof b.planApproval === 'boolean' ? b.planApproval || undefined : existing?.planApproval,
         createdAt: existing?.createdAt ?? nowIso(),

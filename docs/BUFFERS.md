@@ -16,7 +16,11 @@ Phòng `dev` nay hiển thị là **Phòng Sản phẩm** (id giữ nguyên `dev
 
 Theo bài nói "All Code Is Slop (Except Mine)" của Lauren Tan (AI Engineer, 11/2026): sửa lỗi lặp lại của agent bằng thiết kế mã trước, rồi kiểm tra tĩnh (lint, type, test), rồi chạy thật để xác minh; lời dặn trong tệp hướng dẫn là tầng mỏng nhất. Bộ đệm theo đúng thứ tự đó:
 
-1. **Kiểm tra máy** (`checks` trong frontmatter) — CCoding chạy trên **văn bản báo cáo bàn giao** của từng hạng mục (câu trả lời cuối của agent), ngay trước review, không qua model. Đây là kiểm tra hình thức của lời khai (có mục "Đã kiểm chứng", có nguồn, không có câu cấm…), **chưa phải** kiểm tra trên mã hay diff trong worktree: agent viết đúng khuôn mà mã sai thì vẫn lọt. Kết quả hiện cho reviewer trong mục "Kiểm tra máy của bộ đệm" và trên tin nhắn review (`🤖 Kiểm tra máy (bộ đệm): S1 ✓ · S2 ✗ …`). Kiểm tra mức **major** chưa đạt thì hạng mục **không được duyệt** dù reviewer nói gì, và được giao sửa (giống lệnh kiểm tra của dự án bị hồi quy). Mức **minor** chỉ báo cho reviewer.
+1. **Kiểm tra máy** (`checks` trong frontmatter) — CCoding tự chạy ngay trước review, không qua model, trên một trong hai nguồn:
+   - `on: report` (mặc định) — **văn bản báo cáo bàn giao** của từng hạng mục (câu trả lời cuối của agent). Đây là kiểm tra hình thức của lời khai: có mục "Đã kiểm chứng", có nguồn, không có câu cấm.
+   - `on: diff` — **các dòng thêm trong worktree** của nhiệm vụ so với commit gốc (thay đổi đã và chưa commit, tệp mới chưa theo dõi; bỏ `.ccoding/`, tệp nhị phân, tệp > 512 KB). Đây là chính mã/tệp agent để lại: báo cáo viết đúng khuôn mà mã còn `// ... existing code unchanged` hay `it.skip(` thì vẫn bị bắt. Lỗi gán cho hạng mục ghi cuối cùng của phòng (như lệnh kiểm tra hồi quy), trích dạng `tệp:dòng: nội dung`.
+
+   Kết quả hiện cho reviewer trong mục "Kiểm tra máy của bộ đệm" và trên tin nhắn review (`🤖 Kiểm tra máy (bộ đệm): S1 ✓ · S2 ✗ …`). Kiểm tra mức **major** chưa đạt thì hạng mục **không được duyệt** dù reviewer nói gì, và được giao sửa (giống lệnh kiểm tra của dự án bị hồi quy). Mức **minor** chỉ báo cho reviewer.
 2. **Văn xuôi** (các mục `##`) — vào prompt theo pha, mỗi pha chỉ nhận mục nó cần, có trần độ dài.
 
 Khi Tom phải sửa cùng một lỗi lần thứ hai: thêm một kiểm tra máy trước. Chỉ khi máy không kiểm được mới ghi thêm một dòng "Bài học".
@@ -72,15 +76,36 @@ checks:
     each: 'https?://|\[CHƯA KIỂM CHỨNG\]'     # …mỗi dòng liệt kê phải khớp
     severity: major
     message: Dòng thiếu DOI/URL.
+  - id: diff-khong-tat-test
+    on: diff                   # chạy trên dòng thêm của worktree, không trên báo cáo
+    paths: '\.(?:test|spec)\.[jt]sx?$'   # chỉ tệp có đường dẫn khớp (không phân biệt hoa thường)
+    forbid: '\b(?:it|describe)\.skip\('
+    rule: 2                    # cưỡng chế chỉ dẫn số 2 trong "Chỉ dẫn bắt buộc" (bảng luật ↔ cơ chế)
+    severity: major
+    majorFrom: 2027-01-08      # chạy thử: trước ngày này chỉ tính minor (xem dương tính giả rồi mới chặn)
+    message: Không tắt test cho qua.
+    fixtures:                  # bắt buộc với kiểm tra trong repo: mẫu lỗi thật (đã che) phải bị bắt, mẫu đúng không bị bắt
+      fail: ["# file: test/a.test.ts\nit.skip('tạo hồ sơ', () => {"]   # dòng đầu "# file: …" đặt tên tệp cho mẫu diff
+      pass: ["# file: test/a.test.ts\nit('bỏ qua hồ sơ rỗng', () => {"]
+    waive:                     # ngoại lệ có hạn (tùy chọn): bỏ qua tới hết ngày until; cần lý do và người duyệt
+      reason: repo cũ còn test tắt, dọn ở CC-120
+      until: 2027-02-01
+      by: Tom
+enforced:                      # chỉ dẫn (theo số) đã có mã NGOÀI bộ đệm cưỡng chế — để bảng luật ↔ cơ chế không báo "chỉ văn bản"
+  7: 'chính sách lệnh chặn git push'
 ---
 
 ## Chỉ dẫn bắt buộc
 …
 ```
 
-Mỗi kiểm tra có đúng một kiểu: `require`, `forbid`, hoặc `section` + `each`. Biểu thức là regex JavaScript, luôn có cờ `m`; `flags` thêm `i`, `s`, `u`. Regex sai, thiếu `applies`, phòng không tồn tại hay trùng id đều báo lỗi khi nạp (`ccoding buffer check`, trang 🧠 Bộ đệm, nhật ký `registry`), và tệp lỗi không chặn các bộ đệm khác.
+Mỗi kiểm tra có đúng một kiểu: `require`, `forbid`, hoặc `section` + `each` (chỉ với `on: report`). Với `on: diff`: `forbid` — không dòng thêm nào trong tệp khớp `paths` được khớp; `require` — phải có ít nhất một dòng thêm khớp (vd. `require: '\S'` + `paths` tệp test = "có sửa tệp test"). Biểu thức là regex JavaScript, luôn có cờ `m`; `flags` thêm `i`, `s`, `u`. Regex sai, thiếu `applies`, phòng không tồn tại, trùng id, mẫu `fixtures` không khớp, ngày `majorFrom`/`waive.until` sai, ngoại lệ thiếu lý do hay người duyệt đều báo lỗi khi nạp (`ccoding buffer check`, trang 🧠 Bộ đệm, nhật ký `registry`), và tệp lỗi không chặn các bộ đệm khác. Lưu qua giao diện thì bị từ chối. Ngoại lệ hết hạn thì kiểm tra tự chạy lại và `registry` cảnh báo.
 
-Thận trọng khi đặt `major`: regex bắt nhầm sẽ ép sửa vô ích (tối đa `maxRevisions` vòng). Thử trước bằng `ccoding buffer lint <tệp> --dept <phòng> --title "<hạng mục>" [--runner]` trên vài sản phẩm cũ trong `data/runs/*/outputs/`.
+**Fixture là bằng chứng kiểm tra bắt đúng lỗi.** Mọi kiểm tra trong `buffers/` phải có ít nhất một mẫu `fail` (`test/buffers.test.ts` chặn). Mẫu nên là lỗi thật đã gặp, đã che tên và dữ liệu; mẫu `pass` là trường hợp dễ bắt nhầm. Mẫu không được giống khóa bí mật hay dữ liệu cá nhân (vd. `\n@pytest` bị đọc thành email), vì khi đó trang Bộ đệm không lưu được.
+
+Thận trọng khi đặt `major`: regex bắt nhầm sẽ ép sửa vô ích (tối đa `maxRevisions` vòng). Kiểm tra mới nên có `majorFrom` khoảng một tuần sau ngày thêm, để chạy mức minor và xem dương tính giả trước. Thử trên dữ liệu cũ bằng `ccoding buffer lint <tệp> --dept <phòng> --title "<hạng mục>" [--runner]` (báo cáo trong `data/runs/*/outputs/`) hoặc `ccoding buffer lint --dept dev --diff <worktree> --base <commit gốc>` (diff).
+
+**Bảng luật ↔ cơ chế** (`ccoding buffer table`): mỗi chỉ dẫn đánh số trong "Chỉ dẫn bắt buộc" được kiểm tra nào chặn (trên báo cáo hay trên diff, mức hôm nay, số mẫu fixture, ngoại lệ), được mã ngoài bộ đệm chặn (`enforced`), hay **chỉ là văn bản** để model tự theo. Dòng "chỉ văn bản" là ứng viên để chuyển thành kiểm tra khi lỗi lặp lại.
 
 ## Bản mặc định và bản sửa trên máy
 
@@ -99,9 +124,11 @@ Thận trọng khi đặt `major`: regex bắt nhầm sẽ ép sửa vô ích (t
 ```powershell
 ccoding buffer                         # danh sách, phòng áp dụng, số kiểm tra, bản mặc định hay bản trên máy
 ccoding buffer show dev --phase plan   # đoạn bộ đệm trưởng phòng Sản phẩm nhận khi lập kế hoạch
-ccoding buffer check                   # kiểm cú pháp (mã thoát 1 khi lỗi)
+ccoding buffer check                   # kiểm cú pháp và mẫu fixture (mã thoát 1 khi lỗi)
+ccoding buffer table                   # bảng luật ↔ cơ chế cưỡng chế
 ccoding buffer lesson research "Ưu tiên ACL Anthology cho bài NLP tiếng Việt"
 ccoding buffer lint data\runs\<task>\outputs\S1.md --dept dev --title "Sửa lỗi API" --runner
+ccoding buffer lint --dept dev --diff <worktree> --base <commit gốc> --title "Sửa lỗi API" --runner
 ```
 
 **API:** `GET /api/buffers` · `GET /api/buffers/preview?dept=&phase=` · `POST /api/buffers/:id` `{text}` · `POST /api/buffers/:id/lessons` `{text}` · `DELETE /api/buffers/:id/local`.

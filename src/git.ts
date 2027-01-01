@@ -77,6 +77,54 @@ export function changeSummary(wt: string, base?: string): string {
   return parts.join('\n').slice(0, 8000);
 }
 
+/**
+ * Dòng THÊM của worktree so với `base` (gồm thay đổi chưa commit và tệp mới chưa theo dõi; bỏ `.ccoding/`, tệp nhị phân, tệp
+ * > 512 KB) — nguồn cho kiểm tra máy `on: diff` của bộ đệm. Trần `maxLines` dòng để một diff khổng lồ không làm chậm review.
+ */
+export function addedLines(wt: string, base: string | undefined, maxLines = 50_000): Array<{ file: string; added: Array<{ line: number; text: string }> }> {
+  if (!base || !fs.existsSync(wt)) return [];
+  const run = (args: string[]) => spawnSync('git', args, { cwd: wt, encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  const out: Array<{ file: string; added: Array<{ line: number; text: string }> }> = [];
+  let total = 0;
+  const d = run(['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '-U0', base, '--', '.', ':(exclude).ccoding']);
+  if (d.status === 0) {
+    let cur: (typeof out)[number] | undefined;
+    let ln = 0;
+    for (const raw of (d.stdout ?? '').split('\n')) {
+      const line = raw.replace(/\r$/, '');
+      if (line.startsWith('diff --git ')) cur = undefined;
+      else if (line.startsWith('+++ ')) {
+        const f = line.slice(4);
+        cur = f === '/dev/null' ? undefined : { file: f.replace(/^b\//, ''), added: [] };
+        if (cur) out.push(cur);
+      } else if (line.startsWith('@@')) {
+        const m = /\+(\d+)/.exec(line);
+        ln = m ? Number(m[1]) : 0;
+      } else if (cur && line.startsWith('+') && total < maxLines) {
+        cur.added.push({ line: ln++, text: line.slice(1) });
+        total++;
+      }
+    }
+  }
+  const u = run(['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '-z']);
+  if (u.status === 0)
+    for (const f of (u.stdout ?? '').split('\0').filter(Boolean)) {
+      if (f.startsWith('.ccoding/') || total >= maxLines) continue;
+      const p = path.join(wt, f);
+      try {
+        if (fs.statSync(p).size > 512 * 1024) continue;
+        const buf = fs.readFileSync(p);
+        if (buf.includes(0)) continue;
+        const lines = buf.toString('utf8').replace(/\r\n/g, '\n').split('\n').slice(0, maxLines - total);
+        out.push({ file: f, added: lines.map((text, i) => ({ line: i + 1, text })) });
+        total += lines.length;
+      } catch {
+        /* tệp vừa bị xóa */
+      }
+    }
+  return out.filter((f) => f.added.length);
+}
+
 /** Commit mọi thay đổi của agent trên nhánh worktree (không push). */
 export function commitAll(wt: string, message: string): GitResult {
   git(wt, ['add', '-A'], 60_000);

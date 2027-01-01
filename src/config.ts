@@ -185,6 +185,13 @@ export interface Config {
     worktreeCopy: string[];
     /** Cho agent có WebSearch/WebFetch tra cứu nguồn (OpenAlex, web, đọc URL) với dữ liệu Công khai/Nội bộ. */
     web: boolean;
+    /**
+     * CCoding tự kiểm DOI (doi.org) và URL trong sản phẩm của các phòng này trước review (chỉ nhãn Công khai/Nội bộ, khi `web` bật).
+     * Nguồn không tồn tại → kiểm tra máy `nguon-khong-ton-tai` (minor tới `refCheckMajorFrom`, sau đó major); nguồn đã kiểm là bằng chứng cho CTO.
+     */
+    refCheck?: { departments: string[]; majorFrom?: string };
+    /** Giới hạn thời gian mỗi lệnh `fastChecks` của dự án (giây). */
+    fastCheckTimeoutSec?: number;
     /** Hạng mục có quyền chạy lệnh trong workspace dự án dùng chung làm LẦN LƯỢT (hạng mục chỉ viết tài liệu vẫn song song). */
     serializeWriters: boolean;
     /**
@@ -300,6 +307,8 @@ const BUILTIN: Omit<Config, 'root'> = {
     denyCommands: [],
     worktreeCopy: ['.env', '.env.local', '.env.development', '.env.development.local', '.env.test', '.env.test.local'],
     web: true,
+    refCheck: { departments: ['research'], majorFrom: '2027-01-08' },
+    fastCheckTimeoutSec: 60,
     serializeWriters: true,
     parallelWorktrees: true,
   },

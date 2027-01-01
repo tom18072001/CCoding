@@ -489,3 +489,21 @@ Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không 
 Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không thêm luồng ra ngoài mới (bớt một luồng tiềm ẩn). Dữ liệu thật trong `data/runs/` chỉ được **đếm**, không dùng làm dữ liệu đo trên DEV/UAT; bộ đề eval về sau phải viết lại bằng dữ liệu tổng hợp hoặc công khai.
 
 **Kết luận: ĐẠT.**
+
+## Bổ sung 01/01/2027 — G1 harness: kiểm tra trên diff, kiểm tra nhanh sau ghi tệp, nghiệm thu có bằng chứng máy, kiểm DOI/URL
+
+**Thay đổi:** (1) kiểm tra máy của bộ đệm chạy được trên **dòng thêm của worktree** (`on: diff`), mỗi kiểm tra trong repo có mẫu fixture, có ngoại lệ có hạn (`waive`) và chạy thử (`majorFrom`), bảng luật ↔ cơ chế (`ccoding buffer table`); (2) lệnh `fastChecks` của dự án chạy sau mỗi lần agent ghi tệp mã (vòng công cụ của CCoding + hook `PostToolUse` của claude-cli); (3) tiêu chí CTO ghi "Đạt" phải trỏ tới lệnh đã chạy, tệp có thật hoặc nguồn đã mở, không thì hạ "Chưa kiểm được"; (4) CCoding tự kiểm DOI/URL trong sản phẩm Phòng Nghiên cứu. Chi tiết: [BUFFERS.md](BUFFERS.md), [TOOLS.md](TOOLS.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| Kiểm tra trên diff (`git diff` worktree) | Dòng mã agent thêm; đoạn trích `tệp:dòng: nội dung` ≤ 140 ký tự khi lỗi | Theo nhãn của nhiệm vụ | Theo dữ liệu trong repo | Chạy cục bộ, không gọi model, không gửi ra ngoài. Bỏ `.ccoding/`, tệp nhị phân, tệp > 512 KB; tối đa 50.000 dòng. Nhật ký `buffer.check` chỉ ghi id hạng mục + id kiểm tra; đoạn trích vào transcript và prompt review như sản phẩm gốc (đi qua `Orchestrator.call()`, che bí mật/PII theo nhãn) — PRE-04, PRE-06 |
+| Mẫu fixture trong `buffers/*.md` | Đoạn lỗi mẫu đã che (vd. `// ... existing code unchanged`) | Nội bộ | Dữ liệu khác | Lên GitHub cùng mã nguồn. Mẫu phải là lỗi **đã che tên và dữ liệu**; lưu qua giao diện bị từ chối khi giống khóa/DLCN (như bộ đệm). **[Bắt buộc]** Không chép mã hay dữ liệu của dự án Bảo mật/Hạn chế vào fixture |
+| `fastChecks` sau mỗi lần ghi tệp | Lệnh do chủ dự án khai báo; 25 dòng cuối đầu ra khi lỗi | Theo nhãn của nhiệm vụ | — | Tin cậy như `checkCommands`: kiểm lệnh cấm khi lưu (API 400) và khi chạy, khóa workspace, không biến môi trường chứa khóa, giới hạn 60 s. Đầu ra lỗi vào kết quả công cụ (đã có luồng che bí mật của vòng công cụ). Cùng điều kiện [Bắt buộc] của `checkCommands`: không lệnh nào cần DB/`.env` thật |
+| Nghiệm thu có bằng chứng máy | Đọc `task.json`, `calls.jsonl` (tên công cụ, tham số rút gọn), kiểm tệp tồn tại trong worktree/thư mục chạy | Theo nhãn của nhiệm vụ | — | Cục bộ, chỉ đọc. Đường dẫn trong bằng chứng chặn `..` và phải nằm trong thư mục gốc. Log `accept.unbacked` chỉ ghi số tiêu chí bị hạ |
+| **Kiểm DOI/URL** → doi.org và trang đích | DOI/URL có trong sản phẩm của agent | Chỉ Công khai/Nội bộ | Dữ liệu khác (định danh công khai) | **Luồng ra ngoài mới.** Chỉ chạy khi nhãn nhiệm vụ là Công khai/Nội bộ **và** `tools.web: true` (cùng điều kiện với công cụ tra cứu agent đã có). Gửi đi chỉ DOI/URL, không gửi đề bài hay nội dung sản phẩm; User-Agent chung, không định danh người dùng. URL qua kiểm tra chặn mạng nội bộ (`assertPublicUrl`), chỉ đọc header rồi hủy phần thân. Tối đa 60 nguồn/lượt, 4 song song, 10 s mỗi nguồn. Log `refcheck.done` chỉ ghi số đếm. Test xác nhận nhãn Bảo mật không gửi yêu cầu nào — GOV-01, PRE-06 |
+
+**Rủi ro còn lại:** URL agent chép vào sản phẩm có thể chứa tham số định danh (vd. đường dẫn có mã phiên, email trong truy vấn). CCoding gửi lại đúng URL đó tới chủ trang. Mức rủi ro thấp vì agent đã mở hoặc đã ghi URL đó ở cùng nhãn dữ liệu, và việc kiểm chỉ chạy với nhãn Công khai/Nội bộ. Biện pháp đã làm: URL có tham số tên chứa `token`, `session`, `sid`, `key`, `auth`, `sig`, `password`, `code`, có `@` trong truy vấn hoặc có thông tin đăng nhập trong địa chỉ thì **không kiểm** (test giữ).
+
+Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu DLCN. Thêm một đích ngoài (doi.org, API handle công khai) cho định danh công khai, trong phạm vi nhãn đã cho phép tra cứu web.
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: mục [Bắt buộc] về fixture và điều kiện [Bắt buộc] đã có của `checkCommands` áp cho `fastChecks`.

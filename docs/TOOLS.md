@@ -72,6 +72,29 @@ Khai báo trong dự án (form *Dự án* → **Sửa**, hoặc `projects.json`)
 - Review cuối chưa duyệt / còn hồi quy ⇒ nhiệm vụ vẫn *Hoàn thành* nhưng gắn cờ **⚠ cần xem** (`task.attention`) và cảnh báo `task.attention`; báo cáo có bảng "Lệnh kiểm tra" và mục "Cần xem lại".
 - Agent thực thi thấy kết quả baseline trong prompt ⇒ không tốn lượt đo lại; chỉ chạy lại đúng các lệnh đó để kiểm chứng phần của mình.
 
+### Kiểm tra nhanh sau mỗi lần ghi tệp (`fastChecks`)
+
+```json
+"fastChecks": ["cd app/server; npx tsc --noEmit"]
+```
+
+Lệnh **vài giây** (typecheck, lint), tối đa 5, tự chạy **ngay sau mỗi lần agent ghi tệp mã** ở pha thực thi/sửa, thay vì đợi tới review: lỗi hiện ra khi agent còn nhớ mình vừa sửa gì. Đây là tầng "lint/kiểu/test" trong kim tự tháp của Lauren Tan, chuyển từ cuối vòng lên trong vòng.
+- **Vòng công cụ của CCoding** (`openai-api`…): sau `write_file`/`edit_file` tệp mã (đuôi `.ts`, `.py`, `.json`, `.yml`… — không tính `.md`, ảnh), kết quả công cụ có thêm khối `⚠ Kiểm tra nhanh lỗi …` (lệnh, exit code, 25 dòng cuối). Đạt thì không thêm gì. Việc ghi tệp vẫn thành công.
+- **claude-cli**: hook `PostToolUse` (`claude-guard.js --post`, matcher `Edit|Write|MultiEdit|NotebookEdit`) chạy cùng lệnh; lỗi ⇒ thoát 2, Claude đọc stderr ngay trong lượt.
+- Chỉ khi agent có quyền chạy lệnh (`run_command`) trong dự án. Cùng chính sách với `checkCommands`: lệnh cấm bị chặn khi lưu và khi chạy, khóa workspace, giới hạn `tools.fastCheckTimeoutSec` (mặc định 60 s; quá giờ thì bỏ qua lần đó, không tính là lỗi).
+- Không thay `checkCommands`: lệnh kiểm tra đầy đủ vẫn chạy ở baseline/sau thực thi/sau sửa và làm bằng chứng cho review.
+
+### Kiểm DOI/URL trong sản phẩm (`tools.refCheck`)
+
+Trước review, CCoding tự kiểm **mọi DOI và URL** trong sản phẩm của các phòng trong `tools.refCheck.departments` (mặc định `research`), không qua model: DOI qua API handle của doi.org (có/không có), URL bằng GET theo chuyển hướng (2xx/3xx = có; 404/410 = không có; 401/403/429/5xx, lỗi mạng = chưa rõ, không ghi). Kết quả lưu `task.refChecks`; log `refcheck.done` chỉ ghi số đếm.
+- Nguồn **không tồn tại** ⇒ kiểm tra máy `nguon-khong-ton-tai` trên đúng hạng mục đó (minor tới `refCheckMajorFrom` — mặc định 2027-01-08 — sau đó major: không duyệt, giao sửa).
+- Nguồn **có thật** là bằng chứng máy cho CTO (xem dưới).
+- Chỉ nhãn *Công khai/Nội bộ* và khi `tools.web: true` (DOI/URL đi ra doi.org và trang đích). Nhãn *Bảo mật/Hạn chế* không gửi gì ra ngoài. Tối đa 60 nguồn mới mỗi lượt review, 4 yêu cầu song song.
+
+### Nghiệm thu phải có bằng chứng máy
+
+CTO ghi tiêu chí **Đạt** thì bằng chứng phải trỏ tới thứ CCoding kiểm được: **lệnh kiểm tra đã chạy và đạt** (`checkCommands`, lệnh kiểm tra reviewer/agent chạy qua công cụ — ghi nguyên lệnh, vd. `npm test`), **tệp có thật** trong worktree hoặc thư mục chạy (vd. `research-FINAL.md`, `src/api.ts:12`), hoặc **URL/DOI đã mở** bằng công cụ hay đã qua `refCheck`. Không trỏ tới thứ nào ⇒ CCoding hạ xuống **Chưa kiểm được**, nhiệm vụ không được nghiệm thu, log `accept.unbacked`. Luật bằng mã, LLM chỉ đề xuất. Tắt theo nhiệm vụ: `options.acceptEvidence: false`.
+
 ## Đọc tệp qua công cụ, không qua shell
 
 Agent đã có `read_file`/`search` thì `run_command` **chặn** lệnh chỉ để đọc/tìm tệp (`Get-Content`, `cat`, `type`, `head/tail`, `Select-String -Path`, `rg`/`grep` trên tệp, `[IO.File]::ReadAll…`) và trả lời hướng dẫn dùng `read_file`/`search` (đọc theo `offset`, có số dòng, được tính hạn mức, không trùng lặp). Lọc đầu ra của lệnh khác (vd. `npm test | Select-String fail`) vẫn được. Lý do: lượt ND57 27/10 có 62/196 thao tác là đọc tệp qua shell — mỗi lần trả tối đa 12k ký tự không số dòng và đọc lại nhiều lần.

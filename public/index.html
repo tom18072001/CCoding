@@ -118,6 +118,7 @@
             <label>Tệp chưa track chép sang worktree <small>(để trống: mặc định .env, .env.local…; ghi «không» nếu thư mục chứa .env của môi trường thật)</small><input name="worktreeCopy" placeholder=".env.test, .env.local — hoặc: không" /></label>
             <label>Lệnh chuẩn bị <small>(CCoding chạy một lần mỗi worktree trước lệnh kiểm tra, mỗi dòng một lệnh — vd. cài dependency)</small><textarea name="setupCommands" rows="2" placeholder="cd app/server; npm ci"></textarea></label>
             <label>Lệnh kiểm tra <small>(CCoding tự chạy trước khi sửa, sau thực thi/sửa và đưa cho reviewer — mỗi dòng một lệnh)</small><textarea name="checkCommands" rows="2" placeholder="cd app/server; npm test&#10;cd app/server; npm run check"></textarea></label>
+            <label>Kiểm tra nhanh <small>(vài giây, vd. typecheck — tự chạy sau mỗi lần agent ghi tệp mã, lỗi trả ngay cho agent; tối đa 5 lệnh)</small><textarea name="fastChecks" rows="2" placeholder="cd app/server; npx tsc --noEmit"></textarea></label>
             <label>Lệnh cấm thêm cho dự án <small>(regex, mỗi dòng một mẫu — vd. container/cổng DB đang chạy)</small><textarea name="denyCommands" rows="2" placeholder="\bdocker\b&#10;:5434\b"></textarea></label>
             <label>Mô tả<textarea name="description" rows="2"></textarea></label>
             <div class="actions"><button class="btn primary sm" type="submit">Lưu dự án</button><button class="btn ghost sm" type="button" id="btn-cancel-project">Hủy</button></div>
