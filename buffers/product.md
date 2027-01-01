@@ -2,21 +2,31 @@
 id: product
 name: Bộ đệm Phòng Sản phẩm
 applies: [dev]
-updated: 2026-12-28
+updated: 2027-01-01
+enforced:
+  7: 'chính sách lệnh chặn git push (src/tools/workspace.ts), claude-guard chặn tạo/chuyển nhánh; CCoding không bao giờ push'
 checks:
+  # ── trên báo cáo bàn giao (lời khai) ──
   - id: khong-bo-sot-ma
     label: Không bỏ sót mã bằng "phần còn lại giữ nguyên"
     forbid: '(?://|#|<!--|/\*)\s*(?:\.{3}|…)\s*(?:các |phần |đoạn |code |mã )?(?:còn lại|tương tự|giữ nguyên|như cũ|rest of|existing code|unchanged|same as)'
     flags: i
     severity: major
     message: Sản phẩm bỏ sót mã bằng chú thích kiểu "// ... phần còn lại giữ nguyên". Viết đủ phần được giao, hoặc sửa thẳng tệp bằng công cụ.
+    fixtures:
+      fail: ["```ts\nexport function f() {\n  // ... phần còn lại giữ nguyên\n}\n```", "# ... rest of the code unchanged"]
+      pass: ["Đã sửa `f()` trong src/a.ts, phần còn lại của tệp không đổi."]
   - id: khong-todo-thay-viec
     label: Không để TODO thay cho phần được giao
     forbid: '\b(?:TODO|FIXME)\b[:\s]*(?:implement|hiện thực|viết tiếp|bổ sung sau|làm sau)'
     flags: i
     severity: major
     message: Còn TODO thay cho phần việc được giao. Làm xong, hoặc chuyển thành việc còn mở có lý do trong báo cáo.
+    fixtures:
+      fail: ["function save() { // TODO: implement\n}", "FIXME làm sau"]
+      pass: ["TODO trong tệp cũ (dòng 40) có từ trước, không thuộc phạm vi."]
   - id: co-kiem-chung
+    rule: 3
     label: Báo cáo nêu lệnh kiểm chứng đã chạy, hoặc ghi "chưa chạy"
     when: 'code|mã nguồn|api|endpoint|tính năng|sửa lỗi|bug|migration|test|giao diện|màn hình|refactor|script|prototype|demo'
     require: 'đã chạy|chưa chạy|exit ?code|mã thoát|\bnpm (?:run )?\w+|\bnpx \w+|\bpnpm \w+|\byarn \w+|\bnode \S+|\btsc\b|\bpytest\b|\bpython \S+|\bgo (?:test|build|vet)\b|\bcargo \w+|\bmvn \w+|\bgradle\w* \w+|\bdotnet \w+|\bmake \w+|\d+\s*/\s*\d+\s*(?:đạt|pass|passed|tests?)'
@@ -25,6 +35,61 @@ checks:
     runners: true
     unlessVerified: true
     message: Báo cáo không nêu lệnh kiểm chứng nào đã chạy (test, typecheck, build…) và cũng không ghi "chưa chạy" kèm lý do.
+    fixtures:
+      fail: ["## Tóm tắt\nĐã thêm endpoint /api/tasks, chạy tốt."]
+      pass: ["## Đã kiểm chứng\n- `npm test` → 42/42 đạt", "Chưa chạy test vì repo thiếu Postgres cục bộ."]
+  # ── trên diff thật của worktree (mã agent để lại) — chạy thử mức minor tới 08/01/2027 rồi mới chặn ──
+  - id: diff-bo-sot-ma
+    on: diff
+    paths: '\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php|vue|svelte|c|cc|cpp|h|hpp|sql|sh|ps1)$'
+    label: Mã không còn chú thích "phần còn lại giữ nguyên"
+    forbid: '(?://|#|<!--|/\*)\s*(?:\.{3}|…)\s*(?:các |phần |đoạn |code |mã )?(?:còn lại|tương tự|giữ nguyên|như cũ|rest of|existing code|unchanged|same as)'
+    flags: i
+    severity: major
+    majorFrom: 2027-01-08
+    message: Tệp trong worktree còn chú thích giữ chỗ kiểu "// ... phần còn lại giữ nguyên" — mã bị bỏ sót thật, không chỉ trong báo cáo.
+    fixtures:
+      fail: ["# file: src/api.ts\nexport const a = 1;\n// ... existing code unchanged"]
+      pass: ["# file: src/api.ts\n// giữ nguyên thứ tự tham số để tương thích API cũ\nexport const a = 1;", "# file: docs/HUONG-DAN.md\nĐừng viết `// ... existing code unchanged` trong mã."]
+  - id: diff-khong-tat-test
+    on: diff
+    rule: 2
+    label: Không tắt test cho qua
+    paths: '(?:^|/)(?:tests?|__tests__|spec)/|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:py|go)$|(?:^|/)test_[^/]*\.py$'
+    forbid: '\b(?:describe|it|test)\.(?:skip|only)\s*\(|\bx(?:it|describe|test)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip\(|@Disabled\b|@Ignore\b|\{\s*skip:\s*true\s*\}'
+    flags: ''
+    severity: major
+    majorFrom: 2027-01-08
+    message: Diff thêm lệnh bỏ qua/chạy riêng test (skip, only, xit, @pytest.mark.skip…). Sửa cho test đạt, hoặc nêu lý do trong báo cáo và hỏi lại.
+    fixtures:
+      fail: ["# file: test/api.test.ts\nit.skip('tạo hồ sơ', async () => {", "# file: tests/test_api.py\nclass TestApi:\n    @pytest.mark.skip(reason='flaky')", "# file: src/x.spec.ts\ndescribe.only('x', () => {"]
+      pass: ["# file: test/api.test.ts\nit('bỏ qua hồ sơ rỗng (skip empty)', async () => {", "# file: src/skip.ts\nit.skip('không phải tệp test', () => {"]
+  - id: diff-khong-noi-kiem-tra
+    on: diff
+    rule: 2
+    paths: '\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php|vue|svelte|c|cc|cpp|h|hpp|sql|sh|ps1)$'
+    label: Không tắt lint/type cho qua
+    forbid: 'eslint-disable|@ts-ignore|@ts-nocheck|#\s*type:\s*ignore|#\s*noqa\b|//\s*nolint\b|@SuppressWarnings\b'
+    flags: ''
+    severity: minor
+    message: Diff thêm lệnh tắt lint/kiểm tra kiểu (eslint-disable, @ts-ignore, # type: ignore…). Sửa tận gốc, hoặc nêu lý do cụ thể trong báo cáo.
+    fixtures:
+      fail: ["# file: src/a.ts\n// @ts-ignore\nconst x: number = 'a';", "# file: app.py\nimport os  # noqa"]
+      pass: ["# file: src/a.ts\n// @ts-expect-error — thư viện thiếu kiểu, đã báo upstream #12\nconst x = lib();", "# file: docs/LINT.md\nKhông dùng `eslint-disable` để cho qua."]
+  - id: diff-sua-loi-co-test
+    on: diff
+    rule: 3
+    label: Sửa lỗi có thêm hoặc sửa test
+    when: 'sửa lỗi|\bbug|\bfix|hotfix|hồi quy|regression'
+    paths: '(?:^|/)(?:tests?|__tests__|spec)/|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:py|go)$|(?:^|/)test_[^/]*\.py$'
+    require: '\S'
+    flags: ''
+    severity: minor
+    runners: true
+    message: Hạng mục sửa lỗi nhưng diff không thêm/sửa tệp test nào — viết test tái hiện lỗi (đỏ trước, xanh sau).
+    fixtures:
+      fail: ["# file: src/api.ts\nif (!user) return null;"]
+      pass: ["# file: test/api.test.ts\nit('trả null khi không có người dùng', () => {"]
 ---
 
 <!--

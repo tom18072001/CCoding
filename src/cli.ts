@@ -7,13 +7,19 @@ import { loadConfig, type Config } from './config.js';
 import { Herdr, type LogGroup } from './herdr.js';
 import { LogStore, verifyChain } from './logger.js';
 import { Registry } from './registry.js';
-import { appendLesson, bufferBlock, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
+import { appendLesson, bufferBlock, enforcementTable, lintDiff, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
+import { probeTools, serverLaunch, serverProblem, serverToolNames } from './mcp/grant.js';
+import { serveStdio, toolsHash } from './mcp/stdio.js';
+import { ccodingTools } from './mcp/ccoding.js';
+import { applyProposal, loadQueue, rejectProposal, runScan, saveQueue, startGardener, type Proposal } from './learn.js';
+import { addedLines } from './git.js';
 import { RuntimeManager } from './runtimes/index.js';
 import { toRuntimeError } from './runtimes/errors.js';
 import { createServer } from './server.js';
 import { Store } from './store.js';
 import { UsageLedger, type UsageDim, type UsageRow } from './usage.js';
 import { kpiReport, type CallRow } from './kpi.js';
+import { baselineMarkdown, computeBaseline, saveBaseline } from './baseline.js';
 import { createBench, loadState, parseSpec, reportMarkdown, runBench, runInput, schedule, summarize, writeReport, type BenchClient } from './bench.js';
 import { levelFilter, logFiles, pickLatestTask, recentTasks } from './logview.js';
 import { c, fmtDuration, fmtNum, fmtUsd, hexColor, table } from './util/format.js';
@@ -53,6 +59,9 @@ ${c.bold('Log & token')}
   logs verify                               Kiểm tra chuỗi băm (log có bị sửa không)
   usage [--by agent|department|task|project|model|runtime|day|phase] [--task id] [--dept id] [--watch] [--json]
   kpi [--task id,id] [--days 7] [--dept id] [--project id] [--by agent|model] [--json]   KPI v2 từng sub-agent (chất lượng, kết quả thật, trung thực, hiệu quả, tin cậy, tuân thủ) + việc cần sửa; --by model tách theo agent × model
+  baseline [--days 30] [--project id] [--bench] [--save] [--json]   Số đo nền của harness từ lịch sử (không gọi model): việc xong có kết quả máy đạt, tự khai, hồi quy, CTO, review không chạy lệnh, token theo pha, thực thi trên runtime không công cụ, cổng quyết định; --save ghi data/analysis/
+  mcp [list | pin <id> | serve]      MCP theo vai: máy chủ được phép, ai được cấp, trạng thái; pin = in mã băm công cụ để ghim; serve = CCoding làm máy chủ MCP chỉ đọc cho Claude Code (docs/MCP.md)
+  learn [scan | ls | apply <mã> | reject <mã>]   Lỗi lặp lại → đề xuất bài học/kiểm tra máy cho bộ đệm; Tom duyệt rồi mới áp (docs/BUFFERS.md)
 
 ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
   bench run <spec.json> [--dry-run]         Chạy cùng đề bài với từng biến thể tùy chọn, xen kẽ, lặp; chỉ chạy khi máy rảnh
@@ -63,9 +72,10 @@ ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
 ${c.bold('Bộ đệm (chỉ dẫn thường trực theo phòng — docs/BUFFERS.md)')}
   buffer [ls]                                Danh sách bộ đệm, phòng áp dụng, số kiểm tra máy, bản mặc định hay bản sửa trên máy
   buffer show <phòng> [--phase plan]         Phần bộ đệm agent của phòng nhận ở một pha (route|plan|discuss|finalize|execute|revise|review|synthesize|accept)
-  buffer check                               Kiểm tra cú pháp mọi bộ đệm (mã thoát 1 khi lỗi)
+  buffer check                               Kiểm tra cú pháp mọi bộ đệm và mẫu fixture của từng kiểm tra (mã thoát 1 khi lỗi)
+  buffer table                               Bảng luật ↔ cơ chế: chỉ dẫn bắt buộc nào có kiểm tra máy (báo cáo/diff), mức, fixture, ngoại lệ
   buffer lesson <id> "<bài học>"             Thêm một dòng bài học (có ngày) — lưu vào data/buffers/<id>.md
-  buffer lint <tệp> --dept <phòng> [--title "<hạng mục>"] [--runner]   Chạy thử kiểm tra máy của bộ đệm trên một tệp sản phẩm
+  buffer lint <tệp> --dept <phòng> [--title "<hạng mục>"] [--runner] [--diff <worktree> --base <ref>]   Chạy thử kiểm tra máy của bộ đệm trên một tệp báo cáo và/hoặc diff của worktree
 
 ${c.bold('Nhân sự & dự án')}
   agents [--dept id]                         Danh sách agent theo phòng ban
@@ -149,6 +159,8 @@ async function cmdServe(args: string[]): Promise<void> {
     app.logs.write({ level: 'info', kind: 'server.start', msg: `Server khởi động tại ${host}:${port} (runner ${app.orchestrator.runner})` });
     // việc định kỳ: chỉ tiến trình server lập lịch (CLI đọc dữ liệu không giao việc)
     app.routines.start();
+    // vòng học: quét lỗi lặp lại định kỳ → đề xuất chờ duyệt (không gọi model, không tự áp)
+    startGardener({ dataDir: app.config.dataDir, tasks: () => app.store.list(), buffers: () => [...app.registry.buffers.values()], logs: app.logs }, app.config.learning ?? {});
     if (app.routines.all().length) console.log(`   việc định kỳ: ${app.routines.all().filter((r) => r.enabled).length}/${app.routines.all().length} đang bật`);
     void app.runtimes.status().then((list) => {
       for (const r of list) console.log(`   ${r.ok ? c.green('●') : c.gray('○')} ${r.id.padEnd(14)} ${c.gray(r.detail)}`);
@@ -543,6 +555,19 @@ function cmdKpi(args: string[]): void {
   if (done) console.log(c.gray(`\n✓ ${done} mục đã sửa được ẩn (đánh dấu trên tab KPI hoặc tự hết khi ${2} nhiệm vụ gần nhất của agent không còn lỗi).`));
 }
 
+function cmdBaseline(args: string[]): void {
+  const { values } = parseArgs({ args, options: { days: { type: 'string' }, project: { type: 'string' }, bench: { type: 'boolean' }, json: { type: 'boolean' }, save: { type: 'boolean' } } });
+  const logs = new LogStore(config.dataDir, { redactSecrets: true, redactPii: true, hashChain: true });
+  const store = new Store(config.dataDir, logs);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
+  const b = computeBaseline({ store, registry, config }, { days: values.days ? Number(values.days) : undefined, project: values.project, includeBench: values.bench });
+  if (values.save) {
+    const out = saveBaseline(config.dataDir, b);
+    console.error(c.gray(`Đã lưu ${out.md} và ${out.json}`));
+  }
+  console.log(values.json ? JSON.stringify(b, null, 2) : baselineMarkdown(b));
+}
+
 function cmdAgents(args: string[]): void {
   const { values } = parseArgs({ args, options: { dept: { type: 'string' } } });
   const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
@@ -850,6 +875,97 @@ async function cmdBench(args: string[]): Promise<void> {
   throw new Error(`Lệnh bench không rõ: ${sub} (run | resume | report | ls)`);
 }
 
+async function cmdMcp(args: string[]): Promise<void> {
+  const sub = args[0] ?? 'list';
+  const mcp = config.mcp ?? { servers: {}, grants: {} };
+  if (sub === 'list' || sub === 'ls') {
+    const who = (id: string) => Object.entries(mcp.grants).filter(([, ids]) => ids.includes(id)).map(([k]) => k);
+    console.log(
+      table(
+        ['ID', 'Loại', 'Công cụ', 'Ghim', 'Nhãn', 'Cấp cho', 'Trạng thái'],
+        Object.entries(mcp.servers).map(([id, s]) => {
+          const bad = serverProblem(id, s);
+          return [
+            id,
+            s.builtin ? `dựng sẵn (${s.builtin})` : 'ngoài, qua proxy',
+            serverToolNames(id, s).map((t) => t.replace(`mcp__${id}__`, '')).join(', '),
+            s.builtin ? '—' : (s.pin ?? c.red('chưa ghim')),
+            (s.classifications ?? ['public', 'internal']).join(', '),
+            who(id).join(', ') || c.dim('không ai'),
+            bad ? c.red(bad) : (s.network ?? !!s.builtin) && config.tools.web === false ? c.yellow('tools.web tắt → không cấp') : c.green('dùng được'),
+          ];
+        }),
+      ),
+    );
+    if (!Object.keys(mcp.grants).length) console.log(c.dim('Chưa cấp máy chủ MCP cho agent nào (mcp.grants rỗng) — xem docs/MCP.md.'));
+    return;
+  }
+  if (sub === 'pin') {
+    const id = args[1];
+    const s = id ? mcp.servers[id] : undefined;
+    if (!id || !s) throw new Error(`Cú pháp: ccoding mcp pin <id> — id trong mcp.servers (${Object.keys(mcp.servers).join(', ') || 'trống'})`);
+    const tools = await probeTools(serverLaunch(s, { proxied: false }));
+    const kept = s.tools?.length ? tools.filter((t) => s.tools!.includes(t.name)) : tools;
+    console.log(`Máy chủ ${c.bold(id)}: ${tools.length} công cụ (${tools.map((t) => t.name).join(', ')})`);
+    if (s.tools?.length) {
+      const missing = s.tools.filter((t) => !tools.some((x) => x.name === t));
+      if (missing.length) console.log(c.red(`✗ Công cụ khai trong "tools" không có trên máy chủ: ${missing.join(', ')}`));
+    }
+    console.log(`Mã băm (các công cụ được phép${s.tools?.length ? '' : ' — chưa khai "tools": tính trên tất cả'}): ${c.bold(toolsHash(kept))}`);
+    console.log(c.dim(`Đọc mô tả từng công cụ trước khi ghim (mô tả đi vào ngữ cảnh agent). Rồi đặt mcp.servers.${id}.pin trong ccoding.local.json.`));
+    return;
+  }
+  if (sub === 'serve') {
+    // stdout là kênh MCP: không in gì khác ra stdout
+    await serveStdio({ name: 'ccoding', version: '1.0.0' }, ccodingTools(config), { maxResultChars: 30_000 });
+    return;
+  }
+  throw new Error('Cú pháp: ccoding mcp [list | pin <id> | serve]');
+}
+
+async function cmdLearn(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { days: { type: 'string' }, min: { type: 'string' }, reason: { type: 'string' }, all: { type: 'boolean' } } });
+  const sub = positionals[0] ?? 'ls';
+  const logs = new LogStore(config.dataDir, { redactSecrets: true, redactPii: true, hashChain: true });
+  const localDir = path.join(config.dataDir, 'buffers');
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, localDir);
+  const q = loadQueue(config.dataDir);
+  const show = (p: Proposal) =>
+    console.log(`${c.bold(p.id)} ${p.status === 'open' ? c.yellow('mở') : p.status === 'applied' ? c.green('đã áp') : c.gray('từ chối')} · ${p.dept} → bộ đệm ${p.buffer} · ${p.type === 'check' ? `kiểm tra máy ${c.cyan(String(p.check?.id))} (chạy thử 7 ngày)` : 'bài học'} · ${p.count} nhiệm vụ (${p.tasks.slice(-5).join(', ')})\n  ${p.title}\n  ${c.dim(p.text)}`);
+  if (sub === 'scan') {
+    const store = new Store(config.dataDir, logs);
+    const { opened } = runScan({ dataDir: config.dataDir, tasks: store.list(), buffers: [...registry.buffers.values()], logs }, { days: values.days ? Number(values.days) : config.learning?.days, minTasks: values.min ? Number(values.min) : config.learning?.minTasks, by: 'cli' });
+    console.log(opened.length ? `${opened.length} đề xuất mới/mở lại:` : 'Không có đề xuất mới.');
+    for (const p of opened) show(p);
+    return;
+  }
+  if (sub === 'ls' || sub === 'list') {
+    const ps = q.proposals.filter((p) => values.all || p.status === 'open');
+    if (!ps.length) console.log(`Không có đề xuất${values.all ? '' : ' đang mở'}.${q.scannedAt ? ` Quét lần cuối ${q.scannedAt}.` : ' Chạy: ccoding learn scan'}`);
+    for (const p of ps) show(p);
+    return;
+  }
+  const p = q.proposals.find((x) => x.id === positionals[1]);
+  if ((sub === 'apply' || sub === 'reject') && !p) throw new Error(`Không có đề xuất ${positionals[1] ?? '(thiếu mã)'} — xem: ccoding learn ls`);
+  if (sub === 'apply') {
+    const buf = registry.buffers.get(p!.buffer);
+    if (!buf) throw new Error(`Không có bộ đệm ${p!.buffer}`);
+    const file = applyProposal(p!, buf, localDir, registry.departments.keys(), 'cli');
+    saveQueue(config.dataDir, q);
+    logs.write({ level: 'info', kind: 'learn.apply', msg: `Áp đề xuất ${p!.id} (${p!.type}) vào bộ đệm ${buf.id}`, data: { id: p!.id, kind: p!.kind, type: p!.type, buffer: buf.id } });
+    console.log(c.green(`✓ Đã áp ${p!.id} vào ${file}`));
+    return;
+  }
+  if (sub === 'reject') {
+    rejectProposal(p!, 'cli', values.reason);
+    saveQueue(config.dataDir, q);
+    logs.write({ level: 'info', kind: 'learn.reject', msg: `Từ chối đề xuất ${p!.id}`, data: { id: p!.id, kind: p!.kind } });
+    console.log(`Đã từ chối ${p!.id} — chỉ mở lại khi số nhiệm vụ gặp lỗi tăng gấp đôi (${p!.count} → ${2 * p!.count}).`);
+    return;
+  }
+  throw new Error('Cú pháp: ccoding learn [scan | ls [--all] | apply <mã> | reject <mã> [--reason …]]');
+}
+
 async function cmdBuffer(args: string[]): Promise<void> {
   const localDir = path.join(config.dataDir, 'buffers');
   const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, localDir);
@@ -912,18 +1028,28 @@ async function cmdBuffer(args: string[]): Promise<void> {
     return;
   }
   if (sub === 'lint') {
-    const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { dept: { type: 'string' }, title: { type: 'string', default: '' }, runner: { type: 'boolean', default: false } } });
+    const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { dept: { type: 'string' }, title: { type: 'string', default: '' }, runner: { type: 'boolean', default: false }, diff: { type: 'string' }, base: { type: 'string' } } });
     const file = positionals[0];
-    if (!file || !fs.existsSync(file)) throw new Error('Cần đường dẫn tệp sản phẩm: ccoding buffer lint <tệp> --dept <phòng>');
+    if (!values.diff && (!file || !fs.existsSync(file))) throw new Error('Cần đường dẫn tệp sản phẩm: ccoding buffer lint <tệp> --dept <phòng> (hoặc --diff <worktree> --base <ref>)');
     if (!values.dept || !registry.departments.has(values.dept)) throw new Error(`Cần --dept: ${[...registry.departments.keys()].join(' | ')}`);
     const checks = registry.buffersFor(values.dept).flatMap((b) => b.checks);
-    const found = lintOutput(fs.readFileSync(file, 'utf8'), checks, { title: values.title ?? '', canRun: values.runner });
-    if (!found.length) console.log(c.green(`✓ Đạt ${checks.length} kiểm tra máy`));
+    const target = { title: values.title ?? '', canRun: values.runner };
+    const found = [
+      ...(file ? lintOutput(fs.readFileSync(file, 'utf8'), checks, target) : []),
+      ...(values.diff ? lintDiff(addedLines(path.resolve(values.diff), values.base ?? 'HEAD'), checks, target) : []),
+    ];
+    const n = checks.filter((x) => (file && x.on === 'report') || (values.diff && x.on === 'diff')).length;
+    if (!found.length) console.log(c.green(`✓ Đạt ${n} kiểm tra máy`));
     for (const f of found) console.log(`${f.severity === 'major' ? c.red('✗ major') : c.yellow('△ minor')} ${c.bold(f.check)} — ${f.message}${f.sample ? c.gray(`\n    trích: ${f.sample}`) : ''}`);
     if (found.some((f) => f.severity === 'major')) process.exitCode = 1;
     return;
   }
-  throw new Error(`Lệnh buffer không rõ: ${sub} (ls | show | check | lesson | lint)`);
+  if (sub === 'table') {
+    for (const e of bufErrors) console.log(c.red(`✗ ${e}`));
+    console.log(enforcementTable([...registry.buffers.values()]));
+    return;
+  }
+  throw new Error(`Lệnh buffer không rõ: ${sub} (ls | show | check | lesson | lint | table)`);
 }
 
 async function main(): Promise<void> {
@@ -947,6 +1073,8 @@ async function main(): Promise<void> {
       return cmdUsage(rest);
     case 'kpi':
       return cmdKpi(rest);
+    case 'baseline':
+      return cmdBaseline(rest);
     case 'agents':
       return cmdAgents(rest);
     case 'projects':
@@ -972,6 +1100,10 @@ async function main(): Promise<void> {
     case 'buffer':
     case 'buffers':
       return cmdBuffer(rest);
+    case 'mcp':
+      return cmdMcp(rest);
+    case 'learn':
+      return cmdLearn(rest);
     case undefined:
     case 'help':
     case '--help':

@@ -6,6 +6,7 @@ import { killTree } from '../runtimes/spawn.js';
 import { redact } from '../util/redact.js';
 import { fetchUrl, searchPapers, WebError, webSearch } from './web.js';
 import { gitReadArgsReason, outsidePathReason, splitArgs } from './shell-policy.js';
+import { FAST_CHECK_FILES, runFastChecks } from './fastcheck.js';
 import type { CheckResult, Phase, ToolAccess, ToolName, ToolPolicy } from '../types.js';
 
 /**
@@ -351,7 +352,7 @@ function walk(root: string, dir: string, depth: number, out: string[], limit: nu
   }
 }
 
-async function runShell(command: string, cwd: string, timeoutSec: number, maxChars: number, signal?: AbortSignal): Promise<{ code: number | null; out: string; timedOut: boolean }> {
+export async function runShell(command: string, cwd: string, timeoutSec: number, maxChars: number, signal?: AbortSignal): Promise<{ code: number | null; out: string; timedOut: boolean }> {
   const [file, args] = isWin
     ? [
         'powershell.exe',
@@ -438,7 +439,7 @@ async function runProc(
 }
 
 /** Khóa liên tiến trình theo workspace: .ccoding/cmd.lock (tự bỏ khóa cũ quá hạn). */
-async function lockWorkspace(root: string, timeoutSec: number, signal?: AbortSignal): Promise<() => void> {
+export async function lockWorkspace(root: string, timeoutSec: number, signal?: AbortSignal): Promise<() => void> {
   const dir = path.join(root, '.ccoding');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'cmd.lock');
@@ -465,6 +466,13 @@ async function lockWorkspace(root: string, timeoutSec: number, signal?: AbortSig
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
 /** Chạy một công cụ. Không bao giờ ném lỗi ra ngoài — lỗi trả về dạng văn bản để model tự sửa. */
+/** Kiểm tra nhanh của dự án sau khi ghi tệp mã: '' khi đạt/không áp dụng, khối cảnh báo khi lỗi. */
+async function fastCheck(policy: ToolPolicy, abs: string, signal?: AbortSignal): Promise<string> {
+  if (!policy.fastChecks?.length || !FAST_CHECK_FILES.test(abs)) return '';
+  const msg = await runFastChecks(policy.fastChecks, policy.root, { deny: policy.denyCommands, timeoutSec: policy.fastCheckTimeoutSec ?? 60, signal });
+  return msg ? `\n\n⚠ ${msg}` : '';
+}
+
 export async function executeTool(name: string, rawArgs: unknown, policy: ToolPolicy, signal?: AbortSignal): Promise<ToolOutcome> {
   const t0 = Date.now();
   const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>;
@@ -572,7 +580,8 @@ export async function executeTool(name: string, rawArgs: unknown, policy: ToolPo
         const existed = fs.existsSync(abs);
         fs.mkdirSync(path.dirname(abs), { recursive: true });
         fs.writeFileSync(abs, content, 'utf8');
-        return done(true, `${existed ? 'Đã ghi đè' : 'Đã tạo'} ${relOf(root, abs)} (${Buffer.byteLength(content)} byte, ${content.split('\n').length} dòng)`, `write ${relOf(root, abs)}`);
+        const fc = await fastCheck(policy, abs, signal);
+        return done(true, `${existed ? 'Đã ghi đè' : 'Đã tạo'} ${relOf(root, abs)} (${Buffer.byteLength(content)} byte, ${content.split('\n').length} dòng)${fc}`, `write ${relOf(root, abs)}${fc ? ' ⚠ kiểm tra nhanh lỗi' : ''}`);
       }
       case 'edit_file': {
         const rel = str(args.path);
@@ -593,7 +602,8 @@ export async function executeTool(name: string, rawArgs: unknown, policy: ToolPo
         let next = args.replace_all ? text.split(oldS).join(newS) : text.replace(oldS, () => newS);
         if (crlf) next = next.replace(/\n/g, '\r\n');
         fs.writeFileSync(abs, next, 'utf8');
-        return done(true, `Đã sửa ${relOf(root, abs)} (${args.replace_all ? count : 1} chỗ)`, `edit ${relOf(root, abs)}`);
+        const fc = await fastCheck(policy, abs, signal);
+        return done(true, `Đã sửa ${relOf(root, abs)} (${args.replace_all ? count : 1} chỗ)${fc}`, `edit ${relOf(root, abs)}${fc ? ' ⚠ kiểm tra nhanh lỗi' : ''}`);
       }
       case 'search_papers':
         return done(true, await searchPapers(args, signal), `papers "${str(args.query).slice(0, 80)}"`);

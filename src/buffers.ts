@@ -39,6 +39,25 @@ export interface BufferCheck {
    * (test/typecheck/lint/build) qua công cụ. Dùng cho kiểm tra đòi báo cáo "nói" về kiểm chứng — bằng chứng máy hơn lời khai.
    */
   unlessVerified?: boolean;
+  /**
+   * Chạy trên gì: `report` (mặc định) — văn bản báo cáo bàn giao của hạng mục (lời khai); `diff` — các dòng THÊM trong diff của
+   * worktree nhiệm vụ so với commit gốc (gồm tệp mới chưa theo dõi, bỏ `.ccoding/`), tức là chính mã/tệp agent để lại.
+   */
+  on: 'report' | 'diff';
+  /** Chỉ với `on: diff` — chỉ xét tệp có đường dẫn khớp biểu thức này (không phân biệt hoa thường), vd. `\.(test|spec)\.`. */
+  paths?: string;
+  /**
+   * Mẫu chứng minh kiểm tra bắt đúng lỗi: `fail` — mỗi mẫu PHẢI bị kiểm tra bắt (thường là lỗi thật đã xảy ra, đã che);
+   * `pass` — mỗi mẫu KHÔNG được bị bắt. Với `on: diff`, mẫu là nội dung dòng thêm; dòng đầu `# file: <đường dẫn>` đặt tên tệp.
+   * Mẫu sai thì bộ đệm không lưu được và `ccoding buffer lint` báo lỗi.
+   */
+  fixtures?: { fail: string[]; pass: string[] };
+  /** Số thứ tự chỉ dẫn trong mục "Chỉ dẫn bắt buộc" mà kiểm tra này cưỡng chế (bảng luật ↔ cơ chế). */
+  rule?: number;
+  /** Kiểm tra mới: trước ngày này (YYYY-MM-DD) mức `major` chỉ tính là `minor` — chạy thử để xem dương tính giả rồi mới chặn. */
+  majorFrom?: string;
+  /** Ngoại lệ có thời hạn: tới hết ngày `until` kiểm tra bị bỏ qua. Bắt buộc có lý do và người duyệt; hết hạn thì tự chạy lại. */
+  waive?: { reason: string; until: string; by: string };
 }
 
 export interface BufferDef {
@@ -50,6 +69,8 @@ export interface BufferDef {
   checks: BufferCheck[];
   body: string;
   file: string;
+  /** Chỉ dẫn bắt buộc (theo số) đã được mã NGOÀI bộ đệm cưỡng chế, vd. `{ 7: "chính sách lệnh chặn git push" }` — cho bảng luật ↔ cơ chế. */
+  enforced?: Record<number, string>;
   /** repo: bản mặc định trong `buffers/` (theo git) · local: bản Tom sửa trên máy trong `data/buffers/` (đè bản repo cùng id). */
   source: 'repo' | 'local';
   /** Bản repo bị bản local đè (để khôi phục mặc định). */
@@ -124,13 +145,55 @@ function parseCheck(raw: unknown, file: string, i: number): BufferCheck {
     when: str('when'),
     runners: r.runners === true,
     unlessVerified: r.unlessVerified === true,
+    on: r.on === 'diff' ? 'diff' : 'report',
+    paths: str('paths'),
   };
+  if (r.on !== undefined && r.on !== 'report' && r.on !== 'diff') throw new Error(`${where}: on chỉ nhận report hoặc diff`);
   const kinds = [c.require, c.forbid, c.section || c.each].filter(Boolean).length;
   if (kinds !== 1) throw new Error(`${where}: cần đúng một kiểu kiểm tra — require, forbid, hoặc section + each`);
   if (!!c.section !== !!c.each) throw new Error(`${where}: section và each phải đi cùng nhau`);
+  if (c.on === 'diff' && c.section) throw new Error(`${where}: section + each chỉ dùng cho báo cáo (on: report)`);
+  if (c.paths && c.on !== 'diff') throw new Error(`${where}: paths chỉ dùng với on: diff`);
   for (const k of ['require', 'forbid', 'section', 'each'] as const) if (c[k]) compile(c[k]!, flags, `${where}.${k}`);
   if (c.when) compile(c.when, 'i', `${where}.when`);
+  if (c.paths) compile(c.paths, 'i', `${where}.paths`);
+  if (r.fixtures !== undefined) {
+    const fx = (r.fixtures ?? {}) as Record<string, unknown>;
+    const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : v === undefined || v === null ? [] : [String(v)]);
+    c.fixtures = { fail: list(fx.fail), pass: list(fx.pass) };
+    if (!c.fixtures.fail.length) throw new Error(`${where}: fixtures cần ít nhất một mẫu fail (lỗi mà kiểm tra phải bắt)`);
+  }
+  if (r.rule !== undefined) {
+    const n = Number(r.rule);
+    if (!Number.isInteger(n) || n < 1) throw new Error(`${where}: rule là số thứ tự chỉ dẫn (1, 2, …)`);
+    c.rule = n;
+  }
+  const day = (v: unknown, k: string) => {
+    const s = String(v ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(s))) throw new Error(`${where}: ${k} phải là ngày YYYY-MM-DD`);
+    return s;
+  };
+  if (r.majorFrom !== undefined) c.majorFrom = day(r.majorFrom, 'majorFrom');
+  if (r.waive !== undefined) {
+    const w = (r.waive ?? {}) as Record<string, unknown>;
+    const reason = String(w.reason ?? '').trim();
+    const by = String(w.by ?? '').trim();
+    if (!reason || !by) throw new Error(`${where}: ngoại lệ (waive) cần reason (lý do) và by (người duyệt)`);
+    c.waive = { reason, by, until: day(w.until, 'waive.until') };
+  }
   return c;
+}
+
+const today = (now: Date) => now.toISOString().slice(0, 10);
+
+/** Ngoại lệ còn hiệu lực tới hết ngày `until`. */
+export function isWaived(c: BufferCheck, now = new Date()): boolean {
+  return !!c.waive && today(now) <= c.waive.until;
+}
+
+/** Mức thực tế hôm nay: kiểm tra `major` còn trong thời gian chạy thử (`majorFrom`) chỉ tính `minor`. */
+export function effectiveSeverity(c: BufferCheck, now = new Date()): BufferSeverity {
+  return c.severity === 'major' && c.majorFrom && today(now) < c.majorFrom ? 'minor' : c.severity;
 }
 
 export function parseBuffer(file: string, text: string): BufferDef {
@@ -146,7 +209,17 @@ export function parseBuffer(file: string, text: string): BufferDef {
     if (ids.has(c.id)) throw new Error(`${file}: trùng id kiểm tra "${c.id}"`);
     ids.add(c.id);
   }
-  return { id, name: String(data.name ?? id), applies, updated: data.updated ? String(data.updated) : undefined, checks, body, file, source: 'repo' };
+  let enforced: Record<number, string> | undefined;
+  if (data.enforced !== undefined) {
+    if (!data.enforced || typeof data.enforced !== 'object' || Array.isArray(data.enforced)) throw new Error(`${file}: enforced là bảng số chỉ dẫn → cơ chế`);
+    enforced = {};
+    for (const [k, v] of Object.entries(data.enforced as Record<string, unknown>)) {
+      const n = Number(k);
+      if (!Number.isInteger(n) || n < 1 || !String(v ?? '').trim()) throw new Error(`${file}: enforced.${k} cần số chỉ dẫn và mô tả cơ chế`);
+      enforced[n] = String(v).trim();
+    }
+  }
+  return { id, name: String(data.name ?? id), applies, updated: data.updated ? String(data.updated) : undefined, checks, enforced, body, file, source: 'repo' };
 }
 
 function mdFiles(dir: string | undefined): string[] {
@@ -187,6 +260,12 @@ export function loadBuffers(dir: string, localDir?: string): { buffers: BufferDe
     }
   }
   const buffers = [...byId.values()];
+  const now = new Date();
+  for (const b of buffers) {
+    // mẫu fixture sai = biểu thức không bắt đúng lỗi nó hứa bắt — vẫn nạp (không chặn máy chủ) nhưng báo lỗi
+    errors.push(...checkFixtures(b));
+    for (const c of b.checks) if (c.waive && !isWaived(c, now)) warnings.push(`Bộ đệm ${b.id}: ngoại lệ của kiểm tra ${c.id} đã hết hạn ${c.waive.until} — kiểm tra chạy lại; xóa khối waive hoặc gia hạn`);
+  }
   for (const b of buffers)
     if (b.body.length > BUFFER_WARN_CHARS) warnings.push(`Bộ đệm ${b.id}: ${b.body.length.toLocaleString('vi-VN')} ký tự văn xuôi (> ${BUFFER_WARN_CHARS.toLocaleString('vi-VN')}) — chuyển bớt sang checks hoặc rút gọn`);
   return { buffers, errors, warnings };
@@ -211,6 +290,8 @@ export function validateBufferText(id: string, text: string, knownDepts: Iterabl
   const depts = new Set(knownDepts);
   const bad = b.applies.filter((d) => d !== '*' && !depts.has(d));
   if (bad.length) throw new Error(`Phòng không tồn tại: ${bad.join(', ')}`);
+  const fx = checkFixtures(b);
+  if (fx.length) throw new Error(`Mẫu fixture không khớp kiểm tra — ${fx.join('; ')}`);
   return b;
 }
 
@@ -311,15 +392,24 @@ export interface LintTarget {
   verified?: boolean;
 }
 
-/** Chạy các kiểm tra máy của bộ đệm trên sản phẩm của một hạng mục. Tất định, không gọi model. */
-export function lintOutput(text: string, checks: BufferCheck[], target: LintTarget): BufferFinding[] {
+/** Kiểm tra có áp cho hạng mục này không (loại nguồn, ngoại lệ, người làm chạy được lệnh, đã có bằng chứng, `when`). */
+function applies(c: BufferCheck, on: BufferCheck['on'], target: LintTarget, now: Date): boolean {
+  if (c.on !== on) return false;
+  if (isWaived(c, now)) return false;
+  if (c.runners && !target.canRun) return false;
+  if (c.unlessVerified && target.verified) return false;
+  if (c.when && !new RegExp(c.when, 'i').test(`${target.title}\n${target.description ?? ''}`)) return false;
+  return true;
+}
+
+const findingBase = (c: BufferCheck, now: Date) => ({ check: c.id, label: c.label, severity: effectiveSeverity(c, now), message: c.message });
+
+/** Kiểm tra máy của bộ đệm trên BÁO CÁO bàn giao của một hạng mục (các kiểm tra `on: report`). Tất định, không gọi model. */
+export function lintOutput(text: string, checks: BufferCheck[], target: LintTarget, now = new Date()): BufferFinding[] {
   const out: BufferFinding[] = [];
-  const subject = `${target.title}\n${target.description ?? ''}`;
   for (const c of checks) {
-    if (c.runners && !target.canRun) continue;
-    if (c.unlessVerified && target.verified) continue;
-    if (c.when && !new RegExp(c.when, 'i').test(subject)) continue;
-    const base = { check: c.id, label: c.label, severity: c.severity, message: c.message };
+    if (!applies(c, 'report', target, now)) continue;
+    const base = findingBase(c, now);
     if (c.require) {
       if (!new RegExp(c.require, c.flags).test(text)) out.push(base);
     } else if (c.forbid) {
@@ -333,6 +423,111 @@ export function lintOutput(text: string, checks: BufferCheck[], target: LintTarg
     }
   }
   return out;
+}
+
+/** Dòng thêm của một tệp trong diff (đã bỏ dấu `+`). `line` là số dòng ở bản mới (dòng đầu của tệp mới = 1). */
+export interface DiffFile {
+  file: string;
+  added: Array<{ line: number; text: string }>;
+}
+
+/**
+ * Kiểm tra máy của bộ đệm trên DIFF của worktree (các kiểm tra `on: diff`): `forbid` — không dòng thêm nào (trong tệp khớp `paths`)
+ * được khớp; `require` — phải có ít nhất một dòng thêm khớp (vd. có sửa tệp test). Tất định, không gọi model.
+ */
+export function lintDiff(files: DiffFile[], checks: BufferCheck[], target: LintTarget, now = new Date()): BufferFinding[] {
+  const out: BufferFinding[] = [];
+  for (const c of checks) {
+    if (!applies(c, 'diff', target, now)) continue;
+    const scope = c.paths ? files.filter((f) => new RegExp(c.paths!, 'i').test(f.file)) : files;
+    const base = findingBase(c, now);
+    if (c.forbid) {
+      const re = new RegExp(c.forbid, c.flags);
+      let first: string | undefined;
+      let n = 0;
+      for (const f of scope)
+        for (const a of f.added)
+          if (re.test(a.text)) {
+            n++;
+            first ??= `${f.file}:${a.line}: ${a.text.trim()}`;
+          }
+      if (first) out.push({ ...base, message: n > 1 ? `${c.message} (${n} dòng)` : c.message, sample: clip(first) });
+    } else if (c.require) {
+      const re = new RegExp(c.require, c.flags);
+      if (!scope.some((f) => f.added.some((a) => re.test(a.text)))) out.push(base);
+    }
+  }
+  return out;
+}
+
+/** Mẫu fixture của kiểm tra `on: diff` → một tệp giả (dòng đầu `# file: <đường dẫn>` đặt tên tệp, mặc định `fixture.ts`). */
+export function fixtureDiff(sample: string): DiffFile[] {
+  const lines = sample.replace(/\r\n/g, '\n').split('\n');
+  const m = /^#\s*file:\s*(\S+)\s*$/.exec(lines[0] ?? '');
+  const file = m ? m[1] : 'fixture.ts';
+  const body = m ? lines.slice(1) : lines;
+  return [{ file, added: body.map((text, i) => ({ line: i + 1, text })) }];
+}
+
+/**
+ * Chạy mẫu fixture của từng kiểm tra: mẫu `fail` phải bị bắt, mẫu `pass` không được bị bắt. Bỏ qua điều kiện áp dụng (`when`,
+ * `runners`, `unlessVerified`, ngoại lệ) — mẫu chứng minh biểu thức, không chứng minh lúc nào chạy. Trả về danh sách lỗi.
+ */
+export function checkFixtures(b: Pick<BufferDef, 'id' | 'checks'>): string[] {
+  const errs: string[] = [];
+  for (const c0 of b.checks) {
+    if (!c0.fixtures) continue;
+    const c: BufferCheck = { ...c0, when: undefined, runners: false, unlessVerified: false, waive: undefined };
+    const hit = (sample: string) =>
+      (c.on === 'diff' ? lintDiff(fixtureDiff(sample), [c], { title: '' }) : lintOutput(sample, [c], { title: '' })).some((f) => f.check === c.id);
+    c.fixtures!.fail.forEach((x, i) => {
+      if (!hit(x)) errs.push(`Bộ đệm ${b.id}: kiểm tra ${c.id} KHÔNG bắt mẫu fail #${i + 1} (${clip(x.replace(/\s+/g, ' '), 60)})`);
+    });
+    c.fixtures!.pass.forEach((x, i) => {
+      if (hit(x)) errs.push(`Bộ đệm ${b.id}: kiểm tra ${c.id} bắt nhầm mẫu pass #${i + 1} (${clip(x.replace(/\s+/g, ' '), 60)})`);
+    });
+  }
+  return errs;
+}
+
+/** Các chỉ dẫn đánh số trong mục "Chỉ dẫn bắt buộc": số → dòng đầu (đã bỏ định dạng đậm). */
+export function mandatoryRules(body: string): Map<number, string> {
+  const out = new Map<number, string>();
+  const sec = bufferSection(body, SECTION.rules);
+  for (const line of sec.split('\n')) {
+    const m = /^\s*(\d+)[.)]\s+(.+)$/.exec(line);
+    if (m) out.set(Number(m[1]), m[2].replace(/\*\*/g, '').trim());
+  }
+  return out;
+}
+
+/**
+ * Bảng luật ↔ cơ chế cưỡng chế, sinh từ bộ đệm: mỗi chỉ dẫn bắt buộc đánh số được kiểm tra nào chặn (regex trên báo cáo / trên diff,
+ * mức, mẫu fixture, ngoại lệ) hay chỉ là văn bản (model tự theo); cộng các kiểm tra không gắn chỉ dẫn nào.
+ */
+export function enforcementTable(list: BufferDef[], now = new Date()): string {
+  const L: string[] = ['| Bộ đệm | Chỉ dẫn | Cưỡng chế bằng | Mức hôm nay | Mẫu fixture (fail/pass) | Ngoại lệ |', '|---|---|---|---|---|---|'];
+  const esc = (s: string) => s.replace(/\|/g, '\\|');
+  const mech = (c: BufferCheck) => `\`${c.id}\` — regex trên ${c.on === 'diff' ? `diff${c.paths ? ` (tệp ~ \`${esc(c.paths)}\`)` : ''}` : 'báo cáo'}`;
+  const sev = (c: BufferCheck) => {
+    const e = effectiveSeverity(c, now);
+    return e !== c.severity ? `${e} (thử, major từ ${c.majorFrom})` : e;
+  };
+  const fx = (c: BufferCheck) => (c.fixtures ? `${c.fixtures.fail.length}/${c.fixtures.pass.length}` : '**thiếu**');
+  const wv = (c: BufferCheck) => (c.waive ? `${isWaived(c, now) ? 'đang miễn' : 'hết hạn'} tới ${c.waive.until} — ${esc(c.waive.reason)} (${esc(c.waive.by)})` : '');
+  for (const b of list) {
+    const rules = mandatoryRules(b.body);
+    for (const [n, text] of rules) {
+      const cs = b.checks.filter((c) => c.rule === n);
+      const label = `${n}. ${esc(clip(text, 70))}`;
+      const other = b.enforced?.[n];
+      if (other) L.push(`| ${b.id} | ${label} | mã ngoài bộ đệm: ${esc(other)} | chặn | — | |`);
+      if (!cs.length && !other) L.push(`| ${b.id} | ${label} | chỉ văn bản (model tự theo) | — | — | |`);
+      for (const c of cs) L.push(`| ${b.id} | ${label} | ${mech(c)} | ${sev(c)} | ${fx(c)} | ${wv(c)} |`);
+    }
+    for (const c of b.checks.filter((x) => !x.rule || !rules.has(x.rule))) L.push(`| ${b.id} | (không gắn chỉ dẫn) ${esc(c.label)} | ${mech(c)} | ${sev(c)} | ${fx(c)} | ${wv(c)} |`);
+  }
+  return L.join('\n');
 }
 
 /** Thêm một dòng bài học (có ngày) vào cuối mục "Bài học" của văn bản bộ đệm; tạo mục nếu chưa có. */

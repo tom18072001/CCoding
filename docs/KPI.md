@@ -1,6 +1,6 @@
 # KPI sub-agent v2 và bộ probe thử thách
 
-> Nhánh `feat/kpi-v2` — tách từ `main` (e0bd2f4). Chưa gộp vào `main`; xem lại, chạy thử trên dữ liệu thật rồi mới quyết định gộp.
+> Đã gộp vào `main` (PR #3, nhánh `feat/kpi-v2`).
 
 ## Tóm tắt
 

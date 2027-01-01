@@ -2,13 +2,16 @@
 id: office
 name: Bộ đệm chung của văn phòng
 applies: ["*"]
-updated: 2026-12-28
+updated: 2027-01-01
 checks:
   - id: tom-tat
     label: Mở đầu bằng mục "Tóm tắt"
     require: '^#{2,3}\s+Tóm tắt'
     severity: minor
     message: Sản phẩm chưa có mục "## Tóm tắt" (kết luận trước, 2–4 câu).
+    fixtures:
+      fail: ["# Báo cáo\nNội dung chi tiết…"]
+      pass: ["## Tóm tắt\nKết luận trước."]
 ---
 
 <!--

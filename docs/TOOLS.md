@@ -50,7 +50,7 @@ Giới hạn theo pha (mỗi lượt công cụ gửi lại toàn bộ hội tho
 - `phases.toolInputBudget` — trần token đầu vào cộng dồn của cả vòng lặp trong một lượt gọi: thực thi 800k, sửa 300k, review 200k, nghiệm thu (CTO) 120k, lập kế hoạch 100k, tổng hợp 60k, chốt 50k (nâng sau lượt chạy ND57: 400k chỉ đủ ~13 lượt trên repo cỡ vừa vì mỗi lượt gửi lại ~30k token lịch sử).
 - `tools.cachedInputWeight` (0,1) — token đọc từ cache chỉ tính 10% khi so với `toolInputBudget` (giá cache đọc ~10% đầu vào thường): có cache (Claude qua Bifrost provider kiểu anthropic, Codex tự cache) thì vòng lặp đi được tới `toolTurns` thay vì dừng ở ~23 lượt rồi phải "chạy tiếp" với ngữ cảnh mới (mất cache, đọc lại tệp). Đo gói 2 ND57 28/10: S2 chạm trần 800k sau 23–24 lượt hai lần liền dù ~80% là cache.
 - `tools.maxReadChars` (30.000) — hạn mức ký tự riêng của `read_file`, lớn hơn đầu ra lệnh (`maxOutputChars` 12.000) để đọc trọn schema/file nguồn cỡ vừa một lần thay vì từng đoạn.
-- `phases.maxContinuations` (mặc định 2) — hạng mục thực thi chạm trần lượt/token **khi chưa xong** không bị coi là xong: model phải mở đầu câu trả lời bằng `TRẠNG THÁI: XONG` hoặc `TRẠNG THÁI: CHƯA XONG — …`; nếu chưa xong (hoặc thiếu dòng trạng thái), CCoding cho **chạy tiếp với ngữ cảnh mới** (bàn giao dở dang + `git diff --stat` của worktree, không mang lịch sử công cụ cũ nên không tốn token lặp lại). Hết số lần chạy tiếp mà vẫn chưa xong → hạng mục `failed`, hạng mục phụ thuộc bị bỏ qua (không chạy trên nền dang dở), có cảnh báo `subtask.incomplete`. Nhiệm vụ còn hạng mục lỗi/bỏ qua kết thúc ở trạng thái **lỗi** (không báo "Hoàn thành"); bấm **Tiếp tục** thì hạng mục dừng giữa chừng làm tiếp từ bàn giao dở dang + thay đổi đã có trong worktree, không làm lại từ đầu.
+- `phases.maxContinuations` (mặc định 2) — **chỉ với vòng công cụ của CCoding** (`openai-api` và runtime cùng kiểu: runtime trả `capped`). Claude Code, Codex và Kimi tự quản vòng công cụ và không báo chạm trần, nên cơ chế này không áp dụng cho chúng. Hạng mục thực thi chạm trần lượt/token **khi chưa xong** không bị coi là xong: model phải mở đầu câu trả lời bằng `TRẠNG THÁI: XONG` hoặc `TRẠNG THÁI: CHƯA XONG — …`; nếu chưa xong (hoặc thiếu dòng trạng thái), CCoding cho **chạy tiếp với ngữ cảnh mới** (bàn giao dở dang + `git diff --stat` của worktree, không mang lịch sử công cụ cũ nên không tốn token lặp lại). Hết số lần chạy tiếp mà vẫn chưa xong → hạng mục `failed`, hạng mục phụ thuộc bị bỏ qua (không chạy trên nền dang dở), có cảnh báo `subtask.incomplete`. Nhiệm vụ còn hạng mục lỗi/bỏ qua kết thúc ở trạng thái **lỗi** (không báo "Hoàn thành"); bấm **Tiếp tục** thì hạng mục dừng giữa chừng làm tiếp từ bàn giao dở dang + thay đổi đã có trong worktree, không làm lại từ đầu.
 - Chống "khảo sát mãi không ghi" (pha thực thi/sửa có quyền ghi): đã dùng ~35% rồi ~65% lượt hoặc trần token mà chưa ghi tệp nào thì CCoding chèn lời nhắc dừng khảo sát và ghi ngay; `read_file` trùng tham số khi nội dung cũ còn nguyên trong lịch sử (chưa bị rút gọn, chưa ghi gì từ đó) chỉ trả ghi chú "đã đọc ở lượt N" thay vì gửi lại cả file. Lập kế hoạch cho repo có tệp nguồn lớn: mỗi hạng mục phải xong trong một lượt (~30 thao tác) — tách theo nhóm endpoint/màn hình.
 - `read_file` tự dừng ở ranh giới dòng khi chạm `maxOutputChars` và ghi `offset=` để đọc tiếp (trước đây phần giữa file bị cắt khiến agent đọc lại mãi cùng một đoạn); các file chưa đọc kịp trong lần gọi được liệt kê để đọc ở lượt sau.
 
@@ -71,6 +71,29 @@ Khai báo trong dự án (form *Dự án* → **Sửa**, hoặc `projects.json`)
 - Review nhận bảng kết quả làm **bằng chứng độc lập**: lệnh *đạt ở baseline nhưng lỗi sau khi sửa* (hồi quy) ⇒ review **không được duyệt** dù reviewer ghi duyệt (thêm vấn đề `blocker`), cảnh báo `checks.regression`. Lỗi đã có từ baseline không tính cho nhiệm vụ.
 - Review cuối chưa duyệt / còn hồi quy ⇒ nhiệm vụ vẫn *Hoàn thành* nhưng gắn cờ **⚠ cần xem** (`task.attention`) và cảnh báo `task.attention`; báo cáo có bảng "Lệnh kiểm tra" và mục "Cần xem lại".
 - Agent thực thi thấy kết quả baseline trong prompt ⇒ không tốn lượt đo lại; chỉ chạy lại đúng các lệnh đó để kiểm chứng phần của mình.
+
+### Kiểm tra nhanh sau mỗi lần ghi tệp (`fastChecks`)
+
+```json
+"fastChecks": ["cd app/server; npx tsc --noEmit"]
+```
+
+Lệnh **vài giây** (typecheck, lint), tối đa 5, tự chạy **ngay sau mỗi lần agent ghi tệp mã** ở pha thực thi/sửa, thay vì đợi tới review: lỗi hiện ra khi agent còn nhớ mình vừa sửa gì. Đây là tầng "lint/kiểu/test" trong kim tự tháp của Lauren Tan, chuyển từ cuối vòng lên trong vòng.
+- **Vòng công cụ của CCoding** (`openai-api`…): sau `write_file`/`edit_file` tệp mã (đuôi `.ts`, `.py`, `.json`, `.yml`… — không tính `.md`, ảnh), kết quả công cụ có thêm khối `⚠ Kiểm tra nhanh lỗi …` (lệnh, exit code, 25 dòng cuối). Đạt thì không thêm gì. Việc ghi tệp vẫn thành công.
+- **claude-cli**: hook `PostToolUse` (`claude-guard.js --post`, matcher `Edit|Write|MultiEdit|NotebookEdit`) chạy cùng lệnh; lỗi ⇒ thoát 2, Claude đọc stderr ngay trong lượt.
+- Chỉ khi agent có quyền chạy lệnh (`run_command`) trong dự án. Cùng chính sách với `checkCommands`: lệnh cấm bị chặn khi lưu và khi chạy, khóa workspace, giới hạn `tools.fastCheckTimeoutSec` (mặc định 60 s; quá giờ thì bỏ qua lần đó, không tính là lỗi).
+- Không thay `checkCommands`: lệnh kiểm tra đầy đủ vẫn chạy ở baseline/sau thực thi/sau sửa và làm bằng chứng cho review.
+
+### Kiểm DOI/URL trong sản phẩm (`tools.refCheck`)
+
+Trước review, CCoding tự kiểm **mọi DOI và URL** trong sản phẩm của các phòng trong `tools.refCheck.departments` (mặc định `research`), không qua model: DOI qua API handle của doi.org (có/không có), URL bằng GET theo chuyển hướng (2xx/3xx = có; 404/410 = không có; 401/403/429/5xx, lỗi mạng = chưa rõ, không ghi). Kết quả lưu `task.refChecks`; log `refcheck.done` chỉ ghi số đếm.
+- Nguồn **không tồn tại** ⇒ kiểm tra máy `nguon-khong-ton-tai` trên đúng hạng mục đó (minor tới `refCheckMajorFrom` — mặc định 2027-01-08 — sau đó major: không duyệt, giao sửa).
+- Nguồn **có thật** là bằng chứng máy cho CTO (xem dưới).
+- Chỉ nhãn *Công khai/Nội bộ* và khi `tools.web: true` (DOI/URL đi ra doi.org và trang đích). Nhãn *Bảo mật/Hạn chế* không gửi gì ra ngoài. Tối đa 60 nguồn mới mỗi lượt review, 4 yêu cầu song song.
+
+### Nghiệm thu phải có bằng chứng máy
+
+CTO ghi tiêu chí **Đạt** thì bằng chứng phải trỏ tới thứ CCoding kiểm được: **lệnh kiểm tra đã chạy và đạt** (`checkCommands`, lệnh kiểm tra reviewer/agent chạy qua công cụ — ghi nguyên lệnh, vd. `npm test`), **tệp có thật** trong worktree hoặc thư mục chạy (vd. `research-FINAL.md`, `src/api.ts:12`), hoặc **URL/DOI đã mở** bằng công cụ hay đã qua `refCheck`. Không trỏ tới thứ nào ⇒ CCoding hạ xuống **Chưa kiểm được**, nhiệm vụ không được nghiệm thu, log `accept.unbacked`. Luật bằng mã, LLM chỉ đề xuất. Tắt theo nhiệm vụ: `options.acceptEvidence: false`.
 
 ## Đọc tệp qua công cụ, không qua shell
 

@@ -17,6 +17,10 @@ export interface BenchVariant {
   label?: string;
   /** Tùy chọn nhiệm vụ riêng của biến thể (ghép đè lên `options` chung). */
   options: Partial<TaskOptions>;
+  /** Chế độ riêng của biến thể (ablation A: `agent` + `agentId` = một agent với cùng công cụ và bộ đệm). Bỏ trống = theo spec. */
+  mode?: TaskMode;
+  agentId?: string;
+  department?: string;
 }
 
 export interface BenchSpec {
@@ -25,6 +29,12 @@ export interface BenchSpec {
   brief: string;
   title?: string;
   mode?: TaskMode;
+  department?: string;
+  /**
+   * Ablation: mọi biến thể chạy CÙNG ngân sách token — bắt buộc `options.budgetTokens` chung, cấm biến thể đặt lại
+   * `budgetTokens`/`subtaskBudgetTokens`/`budgetMode` (so kiến trúc, không so ngân sách).
+   */
+  ablation?: boolean;
   /** Tùy chọn chung cho mọi lượt (vd. maxParallel, budgetMode). */
   options?: Partial<TaskOptions>;
   /** Biến thể đầu tiên là gốc để so sánh. */
@@ -122,7 +132,9 @@ export interface BenchDeps {
 }
 
 const ID_RE = /^[\w.-]{1,24}$/;
-const COMMON_KEYS = ['discussionRounds', 'review', 'maxParallel', 'maxRevisions', 'budgetTokens', 'budgetMode', 'runtime', 'subtaskBudgetTokens', 'bashMaxOutput', 'repoMapMode', 'phaseModels'] as const;
+const COMMON_KEYS = ['discussionRounds', 'review', 'maxParallel', 'maxRevisions', 'budgetTokens', 'budgetMode', 'runtime', 'subtaskBudgetTokens', 'bashMaxOutput', 'repoMapMode', 'phaseModels', 'phaseRuntimes', 'reviewMode', 'replanOnReject', 'acceptEvidence'] as const;
+const MODES: TaskMode[] = ['project', 'department', 'auto', 'joint', 'agent'];
+const BUDGET_KEYS = ['budgetTokens', 'subtaskBudgetTokens', 'budgetMode'] as const;
 const ACTIVE: TaskStatus[] = ['running', 'queued'];
 const FINISHED: TaskStatus[] = ['done', 'failed', 'cancelled'];
 
@@ -150,8 +162,21 @@ export function parseSpec(raw: unknown): BenchSpec {
     if (!ID_RE.test(id)) throw new Error(`Spec: biến thể #${i + 1} thiếu "id" hợp lệ`);
     if (seen.has(id)) throw new Error(`Spec: trùng id biến thể "${id}"`);
     seen.add(id);
-    return { id, label: typeof o.label === 'string' ? o.label.slice(0, 120) : undefined, options: pickOptions(o.options) };
+    const mode = o.mode === undefined ? undefined : MODES.includes(o.mode as TaskMode) ? (o.mode as TaskMode) : undefined;
+    if (o.mode !== undefined && !mode) throw new Error(`Spec: biến thể "${id}" có "mode" không hợp lệ`);
+    const agentId = typeof o.agentId === 'string' && o.agentId.trim() ? o.agentId.trim() : undefined;
+    if (mode === 'agent' && !agentId) throw new Error(`Spec: biến thể "${id}" chạy một agent cần "agentId"`);
+    const department = typeof o.department === 'string' && o.department.trim() ? o.department.trim() : undefined;
+    const options = pickOptions(o.options);
+    if (r.ablation === true) {
+      const bad = BUDGET_KEYS.filter((k) => options[k] !== undefined);
+      if (bad.length) throw new Error(`Spec ablation: biến thể "${id}" không được đặt lại ${bad.join(', ')} — mọi biến thể cùng ngân sách`);
+    }
+    return { id, label: typeof o.label === 'string' ? o.label.slice(0, 120) : undefined, options, mode, agentId, department };
   });
+  const common = pickOptions(r.options);
+  if (r.ablation === true && !(Number(common.budgetTokens) > 0)) throw new Error('Spec ablation: cần "options.budgetTokens" chung (mọi biến thể cùng ngân sách)');
+  if (r.ablation === true) common.budgetMode = 'complete';
   const repeats = Math.min(10, Math.max(1, Math.floor(Number(r.repeats ?? 2)) || 2));
   const accept = Array.isArray(r.accept) ? r.accept.map(String).filter((c) => c.trim()).slice(0, 10) : undefined;
   const idle = (r.idle ?? {}) as Record<string, unknown>;
@@ -162,7 +187,9 @@ export function parseSpec(raw: unknown): BenchSpec {
     brief: r.brief.trim(),
     title: typeof r.title === 'string' ? r.title.trim().slice(0, 80) || undefined : undefined,
     mode: r.mode === 'project' || r.mode === 'department' || r.mode === 'auto' || r.mode === 'joint' ? r.mode : undefined,
-    options: pickOptions(r.options),
+    department: typeof r.department === 'string' && r.department.trim() ? r.department.trim() : undefined,
+    ablation: r.ablation === true || undefined,
+    options: common,
     variants,
     repeats,
     accept: accept?.length ? accept : undefined,
@@ -203,7 +230,9 @@ export function runInput(spec: BenchSpec, run: BenchRun): NewTaskInput {
   return {
     brief: spec.brief,
     title: `[bench ${spec.name} ${run.key}] ${title}`.slice(0, 120),
-    mode: spec.mode ?? 'project',
+    mode: v.mode ?? spec.mode ?? 'project',
+    department: v.department ?? spec.department,
+    agentId: v.agentId,
     projectId: spec.projectId,
     options: { budgetMode: 'complete', ...spec.options, ...v.options, variant: `${spec.name}/${run.key}` },
   };

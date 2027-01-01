@@ -1,3 +1,4 @@
+import type { McpConfig } from './mcp/grant.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +38,11 @@ export interface RuntimeConfig {
   useApiKey?: boolean;
   /** claude-cli: true = nạp cả cấu hình cấp người dùng (~/.claude: plugin, MCP, hook); mặc định false — gọn ngữ cảnh, đúng chính sách CCoding. */
   userSettings?: boolean;
+  /**
+   * codex-cli / kimi-cli: true = vẫn chạy khi thư mục làm việc hoặc cấu hình người dùng có MCP server mà CLI tự nạp
+   * (CCoding không tắt được bằng cờ). Mặc định false — runtime tự từ chối lượt đó, CCoding chuyển sang runtime kế tiếp.
+   */
+  allowMcp?: boolean;
   sandbox?: string;
   baseUrl?: string;
   apiKeyEnv?: string;
@@ -146,6 +152,10 @@ export interface Config {
     /** P8: số nhiệm vụ trước của cùng dự án đưa vào pha lập kế hoạch (tóm tắt, nhánh, kiểm tra, việc còn mở). Mặc định 3; 0 = tắt. */
     projectHistory?: number;
   };
+  /** Vòng học (docs/BUFFERS.md): quét lỗi lặp lại thành đề xuất chờ duyệt. scanHours = chu kỳ quét của máy chủ (0 = tắt). */
+  learning?: { scanHours?: number; days?: number; minTasks?: number };
+  /** MCP theo vai (docs/MCP.md): máy chủ được phép + ai được cấp. Mặc định không cấp cho ai. */
+  mcp?: McpConfig;
   /** Công cụ workspace cho agent (đọc/ghi file, chạy lệnh) — xem docs/TOOLS.md. */
   tools: {
     /** Quyền mặc định khi nhiệm vụ không thuộc dự án (workspace riêng của CCoding). */
@@ -180,6 +190,13 @@ export interface Config {
     worktreeCopy: string[];
     /** Cho agent có WebSearch/WebFetch tra cứu nguồn (OpenAlex, web, đọc URL) với dữ liệu Công khai/Nội bộ. */
     web: boolean;
+    /**
+     * CCoding tự kiểm DOI (doi.org) và URL trong sản phẩm của các phòng này trước review (chỉ nhãn Công khai/Nội bộ, khi `web` bật).
+     * Nguồn không tồn tại → kiểm tra máy `nguon-khong-ton-tai` (minor tới `refCheckMajorFrom`, sau đó major); nguồn đã kiểm là bằng chứng cho CTO.
+     */
+    refCheck?: { departments: string[]; majorFrom?: string };
+    /** Giới hạn thời gian mỗi lệnh `fastChecks` của dự án (giây). */
+    fastCheckTimeoutSec?: number;
     /** Hạng mục có quyền chạy lệnh trong workspace dự án dùng chung làm LẦN LƯỢT (hạng mục chỉ viết tài liệu vẫn song song). */
     serializeWriters: boolean;
     /**
@@ -284,6 +301,12 @@ const BUILTIN: Omit<Config, 'root'> = {
     toolInputBudget: { plan: 100000, finalize: 50000, execute: 800000, review: 200000, revise: 300000, synthesize: 60000, accept: 120000 },
     maxContinuations: 2,
   },
+  learning: { scanHours: 24, days: 30, minTasks: 3 },
+  mcp: {
+    // máy chủ dựng sẵn: tra bài báo OpenAlex (chỉ đọc) — bật bằng "grants": { "research": ["papers"] }
+    servers: { papers: { builtin: 'papers', network: true, classifications: ['public', 'internal'], maxResultChars: 20000 } },
+    grants: {},
+  },
   tools: {
     defaultAccess: 'write',
     projectAccess: 'exec',
@@ -295,6 +318,8 @@ const BUILTIN: Omit<Config, 'root'> = {
     denyCommands: [],
     worktreeCopy: ['.env', '.env.local', '.env.development', '.env.development.local', '.env.test', '.env.test.local'],
     web: true,
+    refCheck: { departments: ['research'], majorFrom: '2027-01-08' },
+    fastCheckTimeoutSec: 60,
     serializeWriters: true,
     parallelWorktrees: true,
   },

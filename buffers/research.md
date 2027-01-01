@@ -2,22 +2,31 @@
 id: research
 name: Bộ đệm Phòng Nghiên cứu
 applies: [research]
-updated: 2026-12-28
+updated: 2027-01-01
 checks:
   - id: trich-dan-gia
+    rule: 3
     label: Không có trích dẫn giữ chỗ
     forbid: '\((?:Tác giả|Author|Nguyễn Văn A)[^)]{0,30}\d{4}\)|\b10\.x{3,}|\[(?:citation needed|cần trích dẫn|cần nguồn)\]|et al\.,? (?:19|20)XX'
     flags: i
     severity: major
     message: Có trích dẫn giữ chỗ hoặc mẫu (vd. "(Tác giả, 2023)", "10.xxxx"). Thay bằng nguồn thật có DOI/URL đã thấy trong kết quả công cụ, hoặc ghi [CHƯA KIỂM CHỨNG].
+    fixtures:
+      fail: ["Mô hình này vượt trội (Tác giả, 2023).", "doi: 10.xxxx/abcd", "Kết quả tương tự [citation needed]."]
+      pass: ["Kết quả tương tự (Lewis et al., 2020; https://doi.org/10.48550/arXiv.2005.11401)."]
   - id: nguon-co-dau-vet
+    rule: 3
     label: Mỗi tài liệu tham khảo có DOI/URL hoặc nhãn chưa kiểm chứng
     section: '^#{2,4}\s+(?:Tài liệu tham khảo|Danh mục tài liệu|Nguồn tham khảo|Nguồn|References|Bibliography)\b'
     each: 'doi\.org/|\b10\.\d{4,9}/|https?://|\[CHƯA KIỂM CHỨNG\]'
     flags: i
     severity: major
     message: Mục tài liệu tham khảo có dòng thiếu DOI/URL mà không đánh dấu [CHƯA KIỂM CHỨNG].
+    fixtures:
+      fail: ["## Tài liệu tham khảo\n- Lewis et al. (2020). Retrieval-augmented generation.\n- https://example.org/a"]
+      pass: ["## Tài liệu tham khảo\n- Lewis et al. (2020). https://doi.org/10.48550/arXiv.2005.11401\n- Sổ tay nội bộ 2019 [CHƯA KIỂM CHỨNG]"]
   - id: so-lieu-co-nguon
+    rule: 5
     label: Bảng kết quả thực nghiệm ghi lệnh hoặc tệp tái lập
     when: 'thực nghiệm|experiment|benchmark|đánh giá mô hình|đo lường|đo đạc|đo hiệu năng'
     require: 'lệnh|command|script|\.ipynb|\.py\b|\.json\b|\.csv\b|chưa chạy|số mượn'
@@ -25,6 +34,9 @@ checks:
     severity: major
     runners: true
     message: Kết quả thực nghiệm không nêu lệnh, script hay tệp để tái lập (hoặc ghi rõ "chưa chạy" / "số mượn" kèm nguồn).
+    fixtures:
+      fail: ["## Kết quả\n| Mô hình | F1 |\n|---|---|\n| A | 0,81 |"]
+      pass: ["## Kết quả\nChạy `python eval.py --seed 1` → results/f1.json. F1 = 0,81.", "F1 = 0,81 (số mượn từ bài gốc, bảng 3)."]
 ---
 
 <!--

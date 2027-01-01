@@ -16,6 +16,10 @@
 | `repoMapMode` | `full` (bản đồ cũ ≤ 28k ký tự, liệt kê hàm từng tệp) · `compact` (≤ 6k: thư mục theo số dòng, tệp lớn, tệp có route/schema + chỉ mục `.ccoding/<task>/repo-index.md` mỗi dòng `tệp:dòng  loại  tên` để tra bằng search) | `tools.repoMapMode` |
 | `phaseModels` | Model theo pha cho riêng nhiệm vụ, vd. `{ "synthesize": "sonnet" }` — ưu tiên hơn model theo agent của dự án | `phases.models` |
 | `discussionRounds` | Số vòng họp (0 = bỏ họp) | `defaults.discussionRounds` |
+| `phaseRuntimes` | Runtime theo pha, vd. `{ "review": "codex-cli" }` — ưu tiên hơn `runtime` (reviewer thuộc họ model khác; ghép với `phaseModels`) | — |
+| `reviewMode` | `machine` = **bỏ reviewer LLM**, chỉ cổng tất định quyết định duyệt: lệnh kiểm tra hồi quy, kiểm tra máy của bộ đệm (báo cáo và diff), DOI/URL không tồn tại. KPI không chấm reviewer cho lượt này | — (mặc định `llm`) |
+| `replanOnReject` | Review cuối vẫn chưa duyệt sau hết vòng sửa → CCoding kích hoạt **một** lượt lập lại kế hoạch: trưởng phòng thêm 1–4 hạng mục khắc phục (đánh số tiếp), làm rồi review lại. Log `plan.replan` | — (mặc định tắt) |
+| `acceptEvidence` | `false` = tắt luật "tiêu chí Đạt phải có bằng chứng máy" của nghiệm thu | — (mặc định bật) |
 | `variant` | Nhãn lượt bench (CCoding tự đặt `<bench>/<biến thể>#<lần>`) | — |
 
 **Nhiệm vụ có `variant` là lượt đo**: không nhận lịch sử dự án (mọi lượt cùng đầu vào), không vào lịch sử của nhiệm vụ khác, không tự xóa góp ý trong hồ sơ agent. Tiêu đề có tiền tố `[bench <tên> <lượt>]`.
@@ -48,6 +52,27 @@
 - `idle.quietSec`: chỉ bắt đầu một lượt khi **không có nhiệm vụ thật nào** đang chạy/chờ trong ngần ấy giây liên tục; chờ quá `maxWaitMin` thì dừng (chạy tiếp bằng `resume`). Nhiệm vụ thật chen vào giữa một lượt → lượt đó ghi "chạy chồng" và không tính thời gian.
 - `runTimeoutMin`: lượt quá thời gian bị hủy, ghi hỏng.
 - `isolate` (mặc định bật): xong lượt (sau nghiệm thu) thì lưu nhánh nhiệm vụ thành `<lượt>.bundle` (`gốc..nhánh`) + `<lượt>.patch` trong thư mục bench rồi **gỡ worktree + nhánh** khỏi repo dự án — lượt sau không thấy lời giải của lượt trước qua `git log --all`/`git branch`. Xem lại: `git fetch <tệp .bundle> <nhánh>` trong repo dự án, hoặc đọc patch.
+
+### Ablation (so kiến trúc cùng ngân sách)
+
+Đặt `"ablation": true` để so **kiến trúc** chứ không so ngân sách: bắt buộc `options.budgetTokens` chung, biến thể **không được** đặt lại `budgetTokens`/`subtaskBudgetTokens`/`budgetMode` (spec bị từ chối), `budgetMode` ép `complete`. Mỗi biến thể có thể đặt `mode` riêng (`agent` + `agentId`, `department`). Bộ năm biến thể của lộ trình harness (báo cáo `reports/Đánh giá harness và MCP cho CCoding.md`, G2):
+
+```json
+{
+  "name": "ab-nd57", "projectId": "bench-nd57", "brief": "…", "ablation": true,
+  "options": { "budgetTokens": 5000000, "maxRevisions": 1, "runtime": "claude-cli" },
+  "variants": [
+    { "id": "B", "label": "Văn phòng đầy đủ", "options": {} },
+    { "id": "A", "label": "Một agent, cùng công cụ và bộ đệm", "mode": "agent", "agentId": "backend-dev" },
+    { "id": "C", "label": "Bỏ họp", "options": { "discussionRounds": 0 } },
+    { "id": "D", "label": "Bỏ reviewer LLM, chỉ cổng tất định", "options": { "reviewMode": "machine" } },
+    { "id": "E", "label": "Reviewer họ model khác", "options": { "phaseRuntimes": { "review": "codex-cli" }, "phaseModels": { "review": "gpt-5" } } }
+  ],
+  "repeats": 3
+}
+```
+
+Luật quyết viết trước khi chạy: giữ tầng văn phòng cho loại việc này chỉ khi B thắng A **có ý nghĩa** ở cùng ngân sách (tỉ lệ đạt `accept` — kiểm định ghép cặp McNemar; chi phí — quy tắc ≥ 10% và dải không chồng ở mục *Kết luận sơ bộ*); không thì loại việc đó mặc định chạy A. Bỏ thành phần nào (C, D) mà không kém thì bỏ. Ba lần lặp là tối thiểu để thấy pass^3. Lượt ablation tốn token thật: chạy khi Tom đồng ý.
 
 Dự án bench nên là **bản sao** repo (clone cục bộ, không `.env`, không remote, chỉ giữ lịch sử tới commit gốc — xóa nhánh/tag khác rồi `git gc --prune=now` để agent không tìm thấy lời giải thật; `baseRef` ghim vào commit đó) với cùng `setupCommands`/`checkCommands`/`denyCommands` như dự án thật — để lượt bench không đụng repo làm việc và mọi lượt cùng điểm xuất phát. Đề bài tốt: một gói đã làm thật (có lời giải để rút test ẩn), cỡ 3–5 hạng mục, ~10 phút.
 

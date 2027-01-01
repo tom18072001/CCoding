@@ -159,8 +159,9 @@ export class MockRuntime implements Runtime {
         const subs = ((h.subtasks as SubtaskHint[]) ?? []).slice(0, 5);
         // acceptRejectRate (thử nghiệm): tỉ lệ CTO không nghiệm thu — tiêu chí đầu "Không"
         const rejectAll = rnd() < Number(this.cfg.acceptRejectRate ?? 0);
-        const criteria = subs.map((s, i) => ({ name: `${s.id} — ${s.title ?? 'hạng mục'} có sản phẩm và kiểm chứng`, result: rejectAll && i === 0 ? 'fail' : 'pass', evidence: `Báo cáo tổng hợp, mục ${s.id}` }));
-        if (!criteria.length) criteria.push({ name: 'Có báo cáo tổng hợp trả lời đúng đề bài', result: 'pass', evidence: 'Báo cáo tổng hợp' });
+        const fin = ((h.finals as string[]) ?? [])[0] ?? 'FINAL.md';
+        const criteria = subs.map((s, i) => ({ name: `${s.id} — ${s.title ?? 'hạng mục'} có sản phẩm và kiểm chứng`, result: rejectAll && i === 0 ? 'fail' : 'pass', evidence: `${fin}, mục ${s.id}` }));
+        if (!criteria.length) criteria.push({ name: 'Có báo cáo tổng hợp trả lời đúng đề bài', result: 'pass', evidence: fin });
         return `## Tóm tắt\nNghiệm thu: các tiêu chí rút từ đề bài đều đạt theo báo cáo tổng hợp và kết luận review.\n\n## Tiêu chí nghiệm thu\n| Tiêu chí | Kết quả | Bằng chứng |\n|---|---|---|\n${criteria
           .map((c) => `| ${c.name} | ${c.result === 'pass' ? 'Đạt' : 'Không'} | ${c.evidence} |`)
           .join('\n')}\n\n## Rủi ro & việc còn mở\n- Chưa kiểm thử với dữ liệu thật (mô phỏng).\n\n## Việc tiếp theo\n- Kiểm thử chấp nhận với người dùng.\n\n\`\`\`json\n${JSON.stringify(

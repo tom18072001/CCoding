@@ -670,7 +670,7 @@
     ul.innerHTML = S.projects
       .map(
         (p) => `<li><span class="dot" style="background:${deptColor(p.department === 'auto' || p.department === 'joint' ? 'office' : p.department)}"></span>
-        <div class="grow"><b>${esc(p.name)}</b> <small>${esc(p.id)} · ${esc(p.department === 'auto' ? 'tự động' : p.department === 'joint' ? 'liên phòng' : deptShort(p.department))}${p.runtime ? ' · ' + esc(p.runtime) : ''} · ${esc(p.workspace || 'workspaces/' + p.id)} · 🛠 ${esc(ACCESS_VI[p.toolAccess || S.toolsDefault || 'exec'])}${p.workspace && (p.isolation || 'worktree') === 'worktree' ? ' · 🌿 worktree' + (p.baseRef ? ' từ ' + esc(p.baseRef) : '') + (p.worktreeCopy && !p.worktreeCopy.length ? ' · không chép .env' : '') : ''}${(p.denyCommands || []).length ? ` · ⛔ ${p.denyCommands.length} lệnh cấm` : ''}${(p.checkCommands || []).length ? ` · 🧪 ${p.checkCommands.length} lệnh kiểm tra` : ''}</small></div>
+        <div class="grow"><b>${esc(p.name)}</b> <small>${esc(p.id)} · ${esc(p.department === 'auto' ? 'tự động' : p.department === 'joint' ? 'liên phòng' : deptShort(p.department))}${p.runtime ? ' · ' + esc(p.runtime) : ''} · ${esc(p.workspace || 'workspaces/' + p.id)} · 🛠 ${esc(ACCESS_VI[p.toolAccess || S.toolsDefault || 'exec'])}${p.workspace && (p.isolation || 'worktree') === 'worktree' ? ' · 🌿 worktree' + (p.baseRef ? ' từ ' + esc(p.baseRef) : '') + (p.worktreeCopy && !p.worktreeCopy.length ? ' · không chép .env' : '') : ''}${(p.denyCommands || []).length ? ` · ⛔ ${p.denyCommands.length} lệnh cấm` : ''}${(p.checkCommands || []).length ? ` · 🧪 ${p.checkCommands.length} lệnh kiểm tra` : ''}${(p.fastChecks || []).length ? ` · ⚡ ${p.fastChecks.length} kiểm tra nhanh` : ''}</small></div>
         <span class="cls ${esc(p.classification)}">${esc(CLS_VI[p.classification] || p.classification)}</span>
         <button class="btn ghost sm" data-edit="${esc(p.id)}" title="Sửa cấu hình dự án">Sửa</button>
         <button class="btn ghost sm" data-del="${esc(p.id)}" title="Xóa dự án">×</button></li>`,
@@ -726,6 +726,7 @@
     set('denyCommands', (p.denyCommands || []).join('\n'));
     set('setupCommands', (p.setupCommands || []).join('\n'));
     set('checkCommands', (p.checkCommands || []).join('\n'));
+    set('fastChecks', (p.fastChecks || []).join('\n'));
     set('planApproval', p.planApproval ? 'true' : 'false');
     set('description', p.description || '');
     f.hidden = false;
@@ -744,7 +745,7 @@
     const dc = String(body.denyCommands || '').split('\n').map((x) => x.trim()).filter(Boolean);
     if (dc.length) body.denyCommands = dc;
     else delete body.denyCommands;
-    for (const k of ['setupCommands', 'checkCommands']) {
+    for (const k of ['setupCommands', 'checkCommands', 'fastChecks']) {
       const v = String(body[k] || '').split('\n').map((x) => x.trim()).filter(Boolean);
       if (v.length) body[k] = v;
       else delete body[k];

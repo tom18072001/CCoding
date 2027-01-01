@@ -475,3 +475,78 @@ Khuyến nghị: trước khi cắm agent ngoài cho dự án Bảo mật/Hạn 
 Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không thêm luồng ra ngoài mới (bộ đệm đi theo luồng prompt đã đánh giá).
 
 **Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: tuân thủ mục [Bắt buộc] ở trên.
+
+## Bổ sung 01/01/2027 — G0 harness: cô lập runtime, runtime không công cụ, số đo nền (`ccoding baseline`)
+
+**Thay đổi:** (1) `codex-cli` và `kimi-cli` từ chối lượt gọi khi CLI sẽ tự nạp MCP server từ cấu hình người dùng hoặc thư mục làm việc (`allowMcp` để chấp nhận); (2) test giữ `--strict-mcp-config --setting-sources project,local` của `claude-cli`; (3) runtime chỉ viết chữ (`anthropic-api`, `process`/`http`, `mock`) không nhận bước thực thi/sửa khi agent có công cụ — chỉ còn chúng thì nhiệm vụ tạm dừng; (4) lệnh `ccoding baseline` tính số đo nền từ lịch sử. Chi tiết: [RUNTIMES.md](RUNTIMES.md), báo cáo `reports/Đánh giá harness và MCP cho CCoding.md`.
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| Kiểm tra cấu hình MCP của Codex/Kimi | Đọc `~/.codex/config.toml`, `~/.kimi-code/mcp.json`, `.mcp.json`, `.codex/config.toml`, `.kimi-code/mcp.json` của thư mục làm việc — chỉ xem có khóa `mcp_servers`/`mcpServers` | — | Dữ liệu khác | Chỉ đọc, không lưu nội dung; thông báo lỗi chỉ nêu **đường dẫn** tệp (không nêu tên server, lệnh, khóa). Đóng một luồng ra ngoài ngoài kiểm soát: MCP server cấp người dùng có thể gửi dữ liệu nhiệm vụ tới dịch vụ bên thứ ba mà không qua nhãn dữ liệu (PRE-06, GOV-01) |
+| Bỏ runtime không công cụ ở bước thực thi/sửa | Không thêm dữ liệu | — | — | Chỉ đổi lựa chọn runtime trong tập đã được phép theo nhãn; không mở runtime mới. Log `runtime.notools` ghi tên agent, bước, nhãn runtime bị bỏ qua (không có nội dung) |
+| `ccoding baseline` → `data/analysis/baseline-<ngày>.{json,md}` | Số đếm và tỉ lệ theo phòng, theo pha, theo vai; **mã** nhiệm vụ (chỉ ở mục "thực thi trên runtime không công cụ") | Nội bộ | Dữ liệu khác | Đọc `task.json` + `calls.jsonl` cục bộ, không gọi model, không gửi ra ngoài. Không chép đề bài, tiêu đề, sản phẩm hay kết quả công cụ (GOV-03, PRE-06). Chỉ ghi khi có `--save`, vào `data/` (bị `.gitignore`) |
+
+Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không thêm luồng ra ngoài mới (bớt một luồng tiềm ẩn). Dữ liệu thật trong `data/runs/` chỉ được **đếm**, không dùng làm dữ liệu đo trên DEV/UAT; bộ đề eval về sau phải viết lại bằng dữ liệu tổng hợp hoặc công khai.
+
+**Kết luận: ĐẠT.**
+
+## Bổ sung 01/01/2027 — G1 harness: kiểm tra trên diff, kiểm tra nhanh sau ghi tệp, nghiệm thu có bằng chứng máy, kiểm DOI/URL
+
+**Thay đổi:** (1) kiểm tra máy của bộ đệm chạy được trên **dòng thêm của worktree** (`on: diff`), mỗi kiểm tra trong repo có mẫu fixture, có ngoại lệ có hạn (`waive`) và chạy thử (`majorFrom`), bảng luật ↔ cơ chế (`ccoding buffer table`); (2) lệnh `fastChecks` của dự án chạy sau mỗi lần agent ghi tệp mã (vòng công cụ của CCoding + hook `PostToolUse` của claude-cli); (3) tiêu chí CTO ghi "Đạt" phải trỏ tới lệnh đã chạy, tệp có thật hoặc nguồn đã mở, không thì hạ "Chưa kiểm được"; (4) CCoding tự kiểm DOI/URL trong sản phẩm Phòng Nghiên cứu. Chi tiết: [BUFFERS.md](BUFFERS.md), [TOOLS.md](TOOLS.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| Kiểm tra trên diff (`git diff` worktree) | Dòng mã agent thêm; đoạn trích `tệp:dòng: nội dung` ≤ 140 ký tự khi lỗi | Theo nhãn của nhiệm vụ | Theo dữ liệu trong repo | Chạy cục bộ, không gọi model, không gửi ra ngoài. Bỏ `.ccoding/`, tệp nhị phân, tệp > 512 KB; tối đa 50.000 dòng. Nhật ký `buffer.check` chỉ ghi id hạng mục + id kiểm tra; đoạn trích vào transcript và prompt review như sản phẩm gốc (đi qua `Orchestrator.call()`, che bí mật/PII theo nhãn) — PRE-04, PRE-06 |
+| Mẫu fixture trong `buffers/*.md` | Đoạn lỗi mẫu đã che (vd. `// ... existing code unchanged`) | Nội bộ | Dữ liệu khác | Lên GitHub cùng mã nguồn. Mẫu phải là lỗi **đã che tên và dữ liệu**; lưu qua giao diện bị từ chối khi giống khóa/DLCN (như bộ đệm). **[Bắt buộc]** Không chép mã hay dữ liệu của dự án Bảo mật/Hạn chế vào fixture |
+| `fastChecks` sau mỗi lần ghi tệp | Lệnh do chủ dự án khai báo; 25 dòng cuối đầu ra khi lỗi | Theo nhãn của nhiệm vụ | — | Tin cậy như `checkCommands`: kiểm lệnh cấm khi lưu (API 400) và khi chạy, khóa workspace, không biến môi trường chứa khóa, giới hạn 60 s. Đầu ra lỗi vào kết quả công cụ (đã có luồng che bí mật của vòng công cụ). Cùng điều kiện [Bắt buộc] của `checkCommands`: không lệnh nào cần DB/`.env` thật |
+| Nghiệm thu có bằng chứng máy | Đọc `task.json`, `calls.jsonl` (tên công cụ, tham số rút gọn), kiểm tệp tồn tại trong worktree/thư mục chạy | Theo nhãn của nhiệm vụ | — | Cục bộ, chỉ đọc. Đường dẫn trong bằng chứng chặn `..` và phải nằm trong thư mục gốc. Log `accept.unbacked` chỉ ghi số tiêu chí bị hạ |
+| **Kiểm DOI/URL** → doi.org và trang đích | DOI/URL có trong sản phẩm của agent | Chỉ Công khai/Nội bộ | Dữ liệu khác (định danh công khai) | **Luồng ra ngoài mới.** Chỉ chạy khi nhãn nhiệm vụ là Công khai/Nội bộ **và** `tools.web: true` (cùng điều kiện với công cụ tra cứu agent đã có). Gửi đi chỉ DOI/URL, không gửi đề bài hay nội dung sản phẩm; User-Agent chung, không định danh người dùng. URL qua kiểm tra chặn mạng nội bộ (`assertPublicUrl`), chỉ đọc header rồi hủy phần thân. Tối đa 60 nguồn/lượt, 4 song song, 10 s mỗi nguồn. Log `refcheck.done` chỉ ghi số đếm. Test xác nhận nhãn Bảo mật không gửi yêu cầu nào — GOV-01, PRE-06 |
+
+**Rủi ro còn lại:** URL agent chép vào sản phẩm có thể chứa tham số định danh (vd. đường dẫn có mã phiên, email trong truy vấn). CCoding gửi lại đúng URL đó tới chủ trang. Mức rủi ro thấp vì agent đã mở hoặc đã ghi URL đó ở cùng nhãn dữ liệu, và việc kiểm chỉ chạy với nhãn Công khai/Nội bộ. Biện pháp đã làm: URL có tham số tên chứa `token`, `session`, `sid`, `key`, `auth`, `sig`, `password`, `code`, có `@` trong truy vấn hoặc có thông tin đăng nhập trong địa chỉ thì **không kiểm** (test giữ).
+
+Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu DLCN. Thêm một đích ngoài (doi.org, API handle công khai) cho định danh công khai, trong phạm vi nhãn đã cho phép tra cứu web.
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: mục [Bắt buộc] về fixture và điều kiện [Bắt buộc] đã có của `checkCommands` áp cho `fastChecks`.
+
+## Bổ sung 01/01/2027 — G2 harness: biến thể ablation, reviewer chỉ cổng tất định, lập lại kế hoạch do mã kích hoạt
+
+**Thay đổi:** tùy chọn nhiệm vụ `phaseRuntimes`, `reviewMode: machine`, `replanOnReject`; spec bench `ablation` (cùng ngân sách) và biến thể có `mode`/`agentId` riêng. Chi tiết: [BENCH.md](BENCH.md).
+
+| Tập dữ liệu / luồng | Đánh giá & biện pháp |
+|---|---|
+| `phaseRuntimes` (vd. review chạy `codex-cli`) | Chỉ đổi **thứ tự ưu tiên** runtime; vẫn qua `runtimes.candidates(…, classification, …)` nên nhãn Bảo mật/Hạn chế vẫn chỉ chạy runtime cục bộ, runtime không đạt nhãn bị loại như trước (GOV-01, PRE-06). Id runtime chỉ nhận ký tự an toàn, pha phải hợp lệ. Codex/Kimi vẫn chịu chặn MCP của G0 |
+| `reviewMode: machine` | Bớt một lượt gửi dữ liệu tới model (review); không thêm luồng |
+| `replanOnReject` | Thêm một lượt gọi trưởng phòng ở pha `plan`, đi qua `Orchestrator.call()` như mọi lượt khác (che bí mật/PII theo nhãn, ghi `prompts/`, đếm token). Log `plan.replan` chỉ ghi mã hạng mục và số đếm |
+| Spec ablation | Tệp spec do người vận hành soạn; không đổi chỗ lưu (`data/bench/`). Đề bài bench phải là dữ liệu tổng hợp/công khai hoặc bản sao đã làm sạch (điều kiện của G0) |
+
+Không thêm luồng ra ngoài, không đổi thời hạn lưu. **Kết luận: ĐẠT.**
+
+## Bổ sung 01/01/2027 — G3 harness: MCP theo vai, proxy ghim công cụ, máy chủ tra bài báo
+
+**Thay đổi:** cấu hình `mcp.servers` + `mcp.grants` (mặc định **không cấp cho ai**); máy chủ dựng sẵn `papers` (OpenAlex, chỉ đọc); proxy MCP cho máy chủ ngoài (danh sách công cụ cho phép, mã băm ghim, trần kết quả); `claude-cli` nhận tệp `--mcp-config` tạm theo lượt gọi; lệnh `ccoding mcp list|pin`. Chi tiết: [MCP.md](MCP.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| `papers` → api.openalex.org | Từ khóa tìm kiếm do agent viết (có thể lấy từ đề bài) | Chỉ Công khai/Nội bộ | Dữ liệu khác | **Cùng luồng đã đánh giá** của công cụ `search_papers` (26/10/2026): OpenAlex, không khóa, không định danh người dùng. Mã chặn nhãn Bảo mật/Hạn chế và `tools.web: false` (test giữ). Không bật khi chưa có `grants` |
+| Máy chủ MCP ngoài (tương lai) | Tùy máy chủ | Theo `classifications` khai | Tùy máy chủ — **phải đánh giá riêng** | Không máy chủ ngoài nào được cấp khi thiếu `tools` + `pin`. **[Bắt buộc]** Trước khi thêm máy chủ ngoài vào `mcp.servers`: đánh giá bảo vệ dữ liệu riêng (nhà cung cấp, dữ liệu gửi đi, nơi xử lý; chuyển xuyên biên giới DLCN → hồ sơ đánh giá tác động), ghi vào tệp này; `classifications` không vượt quá mức đánh giá cho phép; máy chủ ghi (xóa, gửi, tạo) chỉ khai công cụ đọc trong `tools` |
+| Tệp `data/runs/<nhiệm vụ>/mcp/*.json` | Lệnh chạy máy chủ + biến môi trường khai trong cấu hình | Nội bộ | — | Trong `data/` (bị `.gitignore`). **[Bắt buộc]** Không đặt khóa API của máy chủ MCP vào `mcp.servers.*.env` trong `ccoding.config.json` (lên git); đặt trong `ccoding.local.json` — tệp tạm vẫn chứa khóa nên `data/runs/` giữ quyền như hiện tại (PRE-04) |
+| `task.mcpServers`, log `mcp.grant` | Id máy chủ, id agent, pha, nhãn | Nội bộ | — | Kiểm toán: biết nhiệm vụ nào có dữ liệu đã có thể tới máy chủ nào (DET-04, RES khi có sự cố: khoanh vùng trong 72 giờ). Ghi qua `LogStore` (chuỗi băm) |
+| Kết quả công cụ MCP | Văn bản trả về | Theo nhãn nhiệm vụ | — | Trần ký tự, bỏ ảnh/tệp nhúng; đi vào ngữ cảnh claude-cli như kết quả WebSearch — nguồn không tin cậy, agent không làm theo lệnh trong đó (chỉ dẫn an toàn đã có) |
+
+**Rủi ro còn lại:** kết quả MCP là nội dung bên ngoài có thể chứa lệnh cài cho model (prompt injection). Proxy không lọc nội dung, chỉ cắt cỡ. Biện pháp hiện có: MCP chỉ cấp công cụ đọc, hook PreToolUse vẫn chặn lệnh nguy hiểm và thao tác ngoài thư mục nhiệm vụ, kiểm tra máy trên diff và nghiệm thu có bằng chứng (G1) bắt hậu quả.
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: hai mục [Bắt buộc] ở trên. Trạng thái giao: `grants` rỗng; bật `papers` cho Phòng Nghiên cứu là quyết định của chủ dự án.
+
+## Bổ sung 01/01/2027 — G4 harness: vòng học (đề xuất từ lỗi lặp lại) và CCoding làm máy chủ MCP chỉ đọc
+
+**Thay đổi:** `src/learn.ts` quét tín hiệu lỗi trong `task.json` → hàng đợi đề xuất `data/learning/queue.json` → Tom duyệt (CLI/giao diện) → mã áp vào `data/buffers/`; máy chủ quét định kỳ (`learning.scanHours`, mặc định 24 giờ, không gọi model); `ccoding mcp serve` (list_tasks, get_task, harness_metrics, learning_queue — chỉ đọc). Chi tiết: [BUFFERS.md](BUFFERS.md) mục *Vòng học*, [MCP.md](MCP.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| `data/learning/queue.json` | Loại lỗi, phòng, **mã** nhiệm vụ, số đếm, văn bản đề xuất từ **mẫu cố định** | Nội bộ | Dữ liệu khác | Không chép đề bài, tiêu đề, báo cáo hay lời review (test giữ). Trong `data/` (bị `.gitignore`). Log `learn.scan/apply/reject` chỉ ghi mã đề xuất, loại, id bộ đệm (DET-04) |
+| Áp đề xuất → `data/buffers/<id>.md` | Bài học/kiểm tra máy theo mẫu | Nội bộ | Dữ liệu khác | Đi qua `saveLocalBuffer` như sửa tay: kiểm cú pháp, fixture, chặn chuỗi giống khóa/DLCN. Chỉ áp khi Tom bấm/ra lệnh — máy chủ quét định kỳ **không** áp (GOV: người duyệt). Giảm rủi ro còn lại của bộ đệm (28/12/2026): nội dung tự động không mang thông tin dự án |
+| `ccoding mcp serve` → Claude Code của Tom → nhà cung cấp model | Tiêu đề, trạng thái, lời review, phần đầu báo cáo của nhiệm vụ **Công khai/Nội bộ**; chỉ số liệu với nhiệm vụ **Bảo mật/Hạn chế** | Theo nhãn nhiệm vụ | Có thể chứa DLCN trong báo cáo → **đã che** | **Luồng ra ngoài mới, do Tom chủ động bật** (đăng ký máy chủ trong Claude Code). Cùng quy tắc với runtime ngoài của CCoding: nhãn Bảo mật/Hạn chế không gửi nội dung (test giữ); văn bản qua `redact` (bí mật + DLCN) — PRE-04, PRE-06. Chỉ đọc, không công cụ ghi (IAM: AI không vượt quyền người dùng). Chạy trên máy Tom qua stdio, không mở cổng mạng. **[Bắt buộc]** Chỉ đăng ký ở phạm vi người dùng trên máy của Tom, không đưa vào `.mcp.json` của repo dự án (người khác mở repo sẽ đọc được nhiệm vụ) |
+
+Không đổi thời hạn lưu. Chuyển xuyên biên giới: nội dung nhiệm vụ Công khai/Nội bộ đã được phép tới runtime ngoài (Claude Code) theo đánh giá trước; đường MCP không mở rộng nhãn nào.
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: mục [Bắt buộc] ở trên.

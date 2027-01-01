@@ -1,6 +1,6 @@
 import { bufferBlock, routeSignals, type BufferDef, type BufferFinding } from './buffers.js';
 import { truncate } from './util/fsx.js';
-import type { AgentDef, ChatMessage, CheckResult, Classification, DepartmentDef, Phase, ProjectDef, Subtask, Task, ToolCallRecord, ToolName } from './types.js';
+import type { AgentDef, ChatMessage, CheckResult, Classification, DepartmentDef, Phase, ProjectDef, ReviewIssue, Subtask, Task, ToolCallRecord, ToolName } from './types.js';
 
 /**
  * Prompt cho từng pha. Mỗi lượt gọi gồm 3 phần:
@@ -300,6 +300,30 @@ Phân rã yêu cầu thành 2–7 hạng mục rõ ràng, giao cho đúng ngư�
       }
 - \`description\` của mỗi hạng mục tự đủ để người nhận làm mà không phải đoán: mục tiêu, đầu vào, định dạng đầu ra, công cụ/nguồn nên dùng, ranh giới (phần KHÔNG làm — tránh trùng việc với hạng mục khác). Cỡ kế hoạch theo bảng "Định cỡ & loại việc" của bộ đệm nếu có.
 - Mỗi hạng mục phải có tiêu chí hoàn thành kiểm chứng được${c.filesAccessible ? '; với dự án có repo, ghi rõ phần code/thư mục liên quan và lệnh kiểm tra (test/typecheck/migration) cần chạy' : ''}.${c.filesAccessible ? '\n- Cỡ hạng mục: một người phải làm xong trong MỘT lượt (~30 thao tác công cụ). Repo có tệp nguồn lớn (hàng nghìn dòng như server.js) thì mỗi hạng mục chỉ sửa ít tệp lớn — tách theo nhóm endpoint/màn hình/bảng (vd. "module + route mới" riêng, "lọc danh sách A, B" riêng, "test" riêng) thay vì gộp "toàn bộ API".' : ''}
+
+Trả lời bằng một khối JSON theo mẫu:
+${PLAN_SCHEMA}`,
+  };
+}
+
+/** Lập lại kế hoạch do CCoding kích hoạt: review cuối vẫn chưa duyệt sau hết vòng sửa. */
+export function replanPrompt(c: Ctx, subtasks: Subtask[], summary: string, issues: ReviewIssue[], tools: ToolName[] = []): Built {
+  return {
+    context: header(c, 'plan'),
+    prompt: `## Kế hoạch đã làm
+${truncate(planText(subtasks), 6000)}
+
+## Review cuối vẫn chưa duyệt (đã hết vòng sửa)
+${truncate(summary, 1200)}
+${truncate(issues.map((i) => `- [${i.severity}] ${i.subtask}: ${i.comment}`).join('\n'), 5000)}
+
+## Nhân sự có thể giao việc
+${rosterLines(c.roster, c.caps)}
+${toolNote(c, tools, 'plan')}
+## Việc của bạn (Trưởng phòng): LẬP LẠI KẾ HOẠCH (một lần, do CCoding kích hoạt)
+Vòng sửa theo review không đủ. Đừng vá tiếp: tìm nguyên nhân gốc (chia việc sai, thiếu hạng mục, giao sai người, thiếu thông tin đầu vào) rồi lập **1–4 hạng mục MỚI** để khắc phục. Hạng mục cũ giữ nguyên, không lặp lại chúng.
+- Mỗi hạng mục nêu rõ vấn đề review nào nó giải quyết, tiêu chí hoàn thành kiểm chứng được${c.filesAccessible ? ' và lệnh kiểm tra cần chạy' : ''}.
+- \`assignee\` phải là một id trong danh sách trên (có thể giao người khác nếu hợp hơn); \`dependsOn\` chỉ trỏ tới hạng mục mới.
 
 Trả lời bằng một khối JSON theo mẫu:
 ${PLAN_SCHEMA}`,
@@ -620,7 +644,7 @@ export interface AcceptInput {
  * Pha nghiệm thu (UX-4c): CTO đối chiếu đề bài với báo cáo tổng hợp, kết luận review và lệnh kiểm tra CCoding tự chạy,
  * kết luận từng tiêu chí Đạt/Không/Chưa kiểm được kèm bằng chứng. Chỉ đọc (công cụ đọc tệp trong worktree nếu có).
  */
-export function acceptPrompt(task: Task, items: AcceptInput[], opts: { changes?: string; tools?: ToolName[]; projectName?: string; buffers?: BufferDef[] } = {}): Built {
+export function acceptPrompt(task: Task, items: AcceptInput[], opts: { changes?: string; tools?: ToolName[]; projectName?: string; buffers?: BufferDef[]; finals?: string[] } = {}): Built {
   const per = Math.max(2500, Math.floor(24000 / Math.max(1, items.length)));
   const brief = task.brief.length > BRIEF_MAX.accept ? `${task.brief.slice(0, BRIEF_MAX.accept)}…\n_(Đã rút gọn từ ${task.brief.length.toLocaleString('vi-VN')} ký tự)_` : task.brief;
   const tools = opts.tools ?? [];
@@ -631,7 +655,8 @@ ${items.map((i) => `### ${i.department}\n${truncate(i.final || '(không có báo
 ${opts.changes ? `\n## Thay đổi trong workspace (git)\n\`\`\`\n${truncate(opts.changes, 3000)}\n\`\`\`\n` : ''}${checksBlock(task, 'synthesize').replace('Ghi kết quả các lệnh này (trước/sau) vào báo cáo như bằng chứng kiểm chứng.', 'Đây là bằng chứng chạy thật có độ tin cậy cao nhất.')}
 ${tools.length ? `\nBạn có công cụ chỉ đọc (${tools.join(', ')}) trong worktree của nhiệm vụ — đọc tệp khi cần kiểm một tiêu chí cụ thể, không đọc tràn lan.\n` : ''}
 ## Việc của bạn (CTO): NGHIỆM THU
-Rút 3–8 tiêu chí kiểm được từ đề bài (và tiêu chí của BA, mục "Định nghĩa xong" của bộ đệm nếu có), kết luận từng tiêu chí: Đạt / Không / Chưa kiểm được, kèm bằng chứng trỏ tới lệnh, tệp hoặc mục báo cáo cụ thể. Thiếu bằng chứng thì là "Chưa kiểm được", không phải Đạt. Viết Markdown theo đúng "Mẫu đầu ra" của bạn (bắt đầu "## Tóm tắt"; mục "## Tiêu chí nghiệm thu" là bảng | Tiêu chí | Kết quả | Bằng chứng |). Việc tiếp theo chỉ đề xuất, không tự giao.
+Rút 3–8 tiêu chí kiểm được từ đề bài (và tiêu chí của BA, mục "Định nghĩa xong" của bộ đệm nếu có), kết luận từng tiêu chí: Đạt / Không / Chưa kiểm được, kèm bằng chứng trỏ tới lệnh, tệp hoặc mục báo cáo cụ thể. Thiếu bằng chứng thì là "Chưa kiểm được", không phải Đạt.
+**Bằng chứng của tiêu chí "Đạt" phải nêu đúng** một lệnh kiểm tra đã chạy thật và đạt (ghi nguyên lệnh, vd. \`npm test\`), một đường dẫn tệp có thật trong worktree hoặc báo cáo của phòng${opts.finals?.length ? ` (${opts.finals.map((f) => `\`${f}\``).join(', ')})` : ''}, hoặc URL/DOI đã mở bằng công cụ. CCoding tự kiểm: "Đạt" không trỏ tới thứ nào như vậy sẽ bị hạ xuống "Chưa kiểm được". Viết Markdown theo đúng "Mẫu đầu ra" của bạn (bắt đầu "## Tóm tắt"; mục "## Tiêu chí nghiệm thu" là bảng | Tiêu chí | Kết quả | Bằng chứng |). Việc tiếp theo chỉ đề xuất, không tự giao.
 
 Cuối câu trả lời thêm đúng một khối:
 \`\`\`json

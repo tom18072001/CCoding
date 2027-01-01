@@ -265,8 +265,10 @@
     if (!el) return;
     loading(el);
     let d;
+    let lq = { proposals: [] };
     try {
       d = await C.api('/api/buffers');
+      lq = await C.api('/api/learning').catch(() => lq);
     } catch (e) {
       return fail(el, e);
     }
@@ -279,7 +281,7 @@
           <button type="button" class="btn ghost sm" data-edit>✎ Sửa</button>${b.source === 'local' && b.hasDefault ? '<button type="button" class="btn ghost sm" data-reset title="Bỏ bản sửa trên máy, dùng lại bản trong repo">↺ Mặc định</button>' : ''}</span></div>
         <p class="pg-sub">${C.fmt(b.chars)} ký tự văn xuôi${b.updated ? ` · cập nhật ${esc(b.updated)}` : ''} · ${b.checks.length} kiểm tra máy</p>
         ${b.checks.length ? `<table class="pg-tbl"><thead><tr><th>Kiểm tra máy</th><th>Mức · nội dung</th><th>Áp dụng</th></tr></thead><tbody>${b.checks
-          .map((c) => `<tr><td><code>${esc(c.id)}</code></td><td>${sev(c.severity)} ${esc(c.label)}</td><td><small>${c.when ? `hạng mục khớp <code>${esc(c.when.length > 60 ? c.when.slice(0, 60) + '…' : c.when)}</code>` : 'mọi hạng mục'}${c.runners ? ' · chỉ người chạy được lệnh' : ''}${c.unlessVerified ? ' · bỏ qua khi đã có lệnh kiểm tra chạy thật' : ''}</small></td></tr>`)
+          .map((c) => `<tr><td><code>${esc(c.id)}</code></td><td>${sev(c.severity)} ${esc(c.label)}</td><td><small>${c.when ? `hạng mục khớp <code>${esc(c.when.length > 60 ? c.when.slice(0, 60) + '…' : c.when)}</code>` : 'mọi hạng mục'}${c.runners ? ' · chỉ người chạy được lệnh' : ''}${c.unlessVerified ? ' · bỏ qua khi đã có lệnh kiểm tra chạy thật' : ''}${c.on === 'diff' ? ` · <b>trên diff</b>${c.paths ? ` (tệp ~ <code>${esc(c.paths.length > 40 ? c.paths.slice(0, 40) + '…' : c.paths)}</code>)` : ''}` : ' · trên báo cáo'}${c.rule ? ` · chỉ dẫn ${c.rule}` : ''}${c.effective && c.effective !== c.severity ? ` · chạy thử (minor tới ${esc(c.majorFrom)})` : ''}${c.waive ? ` · ${c.waived ? 'đang miễn' : 'ngoại lệ hết hạn'} tới ${esc(c.waive.until)} (${esc(c.waive.by)}: ${esc(c.waive.reason)})` : ''}${c.fixtures ? ` · mẫu ${c.fixtures.fail}/${c.fixtures.pass}` : ' · <b>thiếu mẫu fixture</b>'}</small></td></tr>`)
           .join('')}</tbody></table>` : ''}
         <form class="form bf-lesson" data-lesson><input name="text" maxlength="500" placeholder="Thêm bài học (một ý, một dòng) — trước hết hỏi: kiểm được bằng máy không?" aria-label="Bài học mới cho ${esc(b.name)}" /><button class="btn primary sm" type="submit">＋ Bài học</button><span class="form-msg" data-msg></span></form>
       </section>`;
@@ -288,10 +290,42 @@
     el.innerHTML = `<div class="dv-head"><h1>🧠 Bộ đệm</h1></div>
       <p class="pg-sub">Chỉ dẫn thường trực của bạn cho từng phòng. CCoding tự nạp vào mọi nhiệm vụ của phòng — không cần nhắc lại khi giao việc; mỗi pha chỉ nhận mục cần thiết. <b>Kiểm tra máy</b> chạy trên sản phẩm của từng hạng mục trước review: mức <i>major</i> chưa đạt thì buộc sửa. Lỗi agent mắc lặp lại: thêm kiểm tra máy trước, chỉ ghi bài học khi máy không kiểm được. Không ghi khóa bí mật, dữ liệu cá nhân hay thông tin dự án Bảo mật/Hạn chế — bộ đệm được gửi tới mọi runtime của phòng.</p>
       ${d.errors.length ? `<div class="pg-sec bf-err">${d.errors.map((e) => `<div>✗ ${esc(e)}</div>`).join('')}</div>` : ''}${d.warnings.length ? `<div class="pg-sec bf-warn">${d.warnings.map((e) => `<div>⚠ ${esc(e)}</div>`).join('')}</div>` : ''}
+      <section class="pg-sec" data-learn><div class="sec-head"><h2>Đề xuất từ lỗi lặp lại <small>${lq.proposals.filter((x) => x.status === 'open').length} đang chờ duyệt${lq.scannedAt ? ` · quét ${esc(String(lq.scannedAt).slice(0, 16).replace('T', ' '))}` : ''}</small></h2>
+        <span class="bf-acts"><button type="button" class="btn ghost sm" data-lscan title="Quét lịch sử nhiệm vụ (không gọi model)">↻ Quét</button></span></div>
+        <p class="pg-sub">CCoding gom lỗi gặp ở ≥ 3 nhiệm vụ trong 30 ngày (kiểm tra máy, hồi quy, review không chạy lệnh, nghiệm thu thiếu bằng chứng, nguồn không tồn tại, vấn đề review) thành bài học hoặc kiểm tra máy theo mẫu — không chép nội dung nhiệm vụ. Chỉ áp khi bạn bấm.</p>
+        ${lq.proposals.filter((x) => x.status === 'open').map((x) => `<div class="bf-prop" data-pid="${esc(x.id)}"><b>${esc(x.title)}</b> <small>${esc(x.dept)} → bộ đệm ${esc(x.buffer)} · ${x.type === 'check' ? `kiểm tra máy <code>${esc(String(x.check && x.check.id))}</code> (chạy thử 7 ngày)` : 'bài học'} · ${x.count} nhiệm vụ</small><div><small>${esc(x.text)}</small></div>
+          <span class="bf-acts"><button type="button" class="btn primary sm" data-lapply>✓ Áp</button><button type="button" class="btn ghost sm" data-lreject>✗ Từ chối</button><span class="form-msg" data-msg></span></span></div>`).join('') || '<div class="empty">Không có đề xuất đang chờ.</div>'}
+      </section>
       ${d.buffers.map(card).join('') || '<div class="empty">Chưa có bộ đệm nào (thư mục buffers/).</div>'}
       <section class="pg-sec"><div class="sec-head"><h2>Agent nhận gì ở mỗi pha</h2>
         <span class="bf-acts"><select data-pdept aria-label="Phòng">${deptOpts}</select><select data-pphase aria-label="Pha">${phaseOpts}</select></span></div>
         <p class="pg-sub" data-pinfo></p><pre class="bf-pre" data-preview>Đang tải…</pre></section>`;
+    const lsec = $('[data-learn]', el);
+    lsec?.addEventListener('click', async (ev) => {
+      const t = ev.target;
+      if (!(t instanceof HTMLElement)) return;
+      if (t.matches('[data-lscan]')) {
+        t.disabled = true;
+        try {
+          await C.api('/api/learning/scan', { method: 'POST', body: '{}' });
+        } catch (err) {
+          alert(err.message);
+        }
+        return renderBuffers();
+      }
+      const row = t.closest('[data-pid]');
+      if (!row || !(t.matches('[data-lapply]') || t.matches('[data-lreject]'))) return;
+      const apply = t.matches('[data-lapply]');
+      const reason = apply ? '' : prompt('Lý do từ chối (không bắt buộc):') ?? null;
+      if (reason === null) return;
+      try {
+        await C.api(`/api/learning/${encodeURIComponent(row.dataset.pid)}/${apply ? 'apply' : 'reject'}`, { method: 'POST', body: JSON.stringify({ reason }) });
+        renderBuffers();
+      } catch (err) {
+        $('[data-msg]', row).textContent = err.message;
+        $('[data-msg]', row).className = 'form-msg err';
+      }
+    });
     const preview = async () => {
       const box2 = $('[data-preview]', el);
       try {

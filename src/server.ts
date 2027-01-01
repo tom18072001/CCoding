@@ -16,7 +16,8 @@ import { listArtifacts } from './artifacts.js';
 import { describeSchedule, RoutineError } from './routines.js';
 import { verifyChainStream } from './logger.js';
 import { deniedReason } from './tools/workspace.js';
-import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, removeLocalBuffer, saveLocalBuffer, SECTIONS_BY_PHASE, type BufferDef } from './buffers.js';
+import { applyProposal, loadQueue, rejectProposal, runScan, saveQueue } from './learn.js';
+import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, effectiveSeverity, isWaived, removeLocalBuffer, saveLocalBuffer, SECTIONS_BY_PHASE, type BufferDef } from './buffers.js';
 import type { BudgetMode, Classification, LogEntry, Phase, ProjectDef, TaskMode, ToolAccess } from './types.js';
 import type { UsageDim } from './usage.js';
 
@@ -138,7 +139,7 @@ function bufferMeta(b: BufferDef) {
     source: b.source,
     hasDefault: b.source === 'repo' || !!b.repoFile,
     chars: b.body.length,
-    checks: b.checks.map((c) => ({ id: c.id, label: c.label, severity: c.severity, runners: c.runners, unlessVerified: c.unlessVerified, when: c.when, kind: c.require ? 'require' : c.forbid ? 'forbid' : 'each' })),
+    checks: b.checks.map((c) => ({ id: c.id, label: c.label, severity: c.severity, effective: effectiveSeverity(c), runners: c.runners, unlessVerified: c.unlessVerified, when: c.when, on: c.on, paths: c.paths, rule: c.rule, majorFrom: c.majorFrom, waive: c.waive, waived: isWaived(c), fixtures: c.fixtures ? { fail: c.fixtures.fail.length, pass: c.fixtures.pass.length } : undefined, kind: c.require ? 'require' : c.forbid ? 'forbid' : 'each' })),
   };
 }
 
@@ -624,7 +625,8 @@ export function createServer(app: App): http.Server {
       const cmdList = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean).slice(0, 20) : undefined);
       const setupCommands = cmdList(b.setupCommands);
       const checkCommands = cmdList(b.checkCommands);
-      for (const cmd of [...(setupCommands ?? []), ...(checkCommands ?? [])]) {
+      const fastChecks = cmdList(b.fastChecks)?.slice(0, 5);
+      for (const cmd of [...(setupCommands ?? []), ...(checkCommands ?? []), ...(fastChecks ?? [])]) {
         const why = deniedReason(cmd, [...config.tools.denyCommands, ...(Array.isArray(b.denyCommands) ? b.denyCommands.map(String) : (store.project(id)?.denyCommands ?? []))], false);
         if (why) throw new HttpError(400, `Lệnh "${cmd.slice(0, 80)}" bị chặn theo chính sách an toàn: ${why}`);
       }
@@ -656,6 +658,7 @@ export function createServer(app: App): http.Server {
         denyCommands: Array.isArray(b.denyCommands) ? b.denyCommands.map(String).slice(0, 50) : existing?.denyCommands,
         setupCommands: setupCommands ?? existing?.setupCommands,
         checkCommands: checkCommands ?? existing?.checkCommands,
+        fastChecks: Array.isArray(b.fastChecks) ? (fastChecks?.length ? fastChecks : undefined) : existing?.fastChecks,
         parallelWorktrees: typeof b.parallelWorktrees === 'boolean' ? b.parallelWorktrees : existing?.parallelWorktrees,
         planApproval: typeof b.planApproval === 'boolean' ? b.planApproval || undefined : existing?.planApproval,
         createdAt: existing?.createdAt ?? nowIso(),
@@ -767,6 +770,35 @@ export function createServer(app: App): http.Server {
       logs.write({ level: 'info', kind, msg, data: { id, chars: b?.body.length ?? 0, checks: b?.checks.length ?? 0 } });
       return b;
     };
+    // vòng học: đề xuất từ lỗi lặp lại — giám đốc duyệt rồi mã mới áp vào bộ đệm trên máy
+    if (p === '/api/learning' && req.method === 'GET') return send(res, 200, loadQueue(config.dataDir));
+    if (p === '/api/learning/scan' && req.method === 'POST') {
+      const r = runScan({ dataDir: config.dataDir, tasks: store.list(), buffers: [...registry.buffers.values()], logs }, { days: config.learning?.days, minTasks: config.learning?.minTasks, by: 'giao diện' });
+      return send(res, 200, { ...r.queue, opened: r.opened.map((x) => x.id) });
+    }
+    if ((mm = m(/^\/api\/learning\/(L-[0-9a-f]{8})\/(apply|reject)$/)) && req.method === 'POST') {
+      const q = loadQueue(config.dataDir);
+      const prop = q.proposals.find((x) => x.id === mm![1]);
+      if (!prop) throw new HttpError(404, 'Không có đề xuất');
+      if (prop.status !== 'open') throw new HttpError(409, `Đề xuất đang ở trạng thái ${prop.status}`);
+      if (mm[2] === 'apply') {
+        const buf = registry.buffers.get(prop.buffer);
+        if (!buf) throw new HttpError(404, `Không có bộ đệm ${prop.buffer}`);
+        try {
+          applyProposal(prop, buf, localBuffers, registry.departments.keys(), 'giám đốc (giao diện)');
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        saveQueue(config.dataDir, q);
+        bufferSaved(buf.id, 'learn.apply', `Áp đề xuất ${prop.id} (${prop.type}) vào bộ đệm ${buf.id}`);
+      } else {
+        const b = await readBody(req);
+        rejectProposal(prop, 'giám đốc (giao diện)', b.reason ? String(b.reason) : undefined);
+        saveQueue(config.dataDir, q);
+        logs.write({ level: 'info', kind: 'learn.reject', msg: `Từ chối đề xuất ${prop.id}`, data: { id: prop.id, kind: prop.kind } });
+      }
+      return send(res, 200, prop);
+    }
     if (p === '/api/buffers' && req.method === 'GET') {
       return send(res, 200, {
         buffers: [...registry.buffers.values()].map((b) => ({ ...bufferMeta(b), text: fs.readFileSync(b.file, 'utf8') })),
