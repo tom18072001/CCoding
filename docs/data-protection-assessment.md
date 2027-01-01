@@ -458,3 +458,20 @@ Không thêm luồng dữ liệu ra ngoài, không đổi thời hạn lưu. D�
 Khuyến nghị: trước khi cắm agent ngoài cho dự án Bảo mật/Hạn chế, rà mã script/dịch vụ đó như một nhà xử lý dữ liệu (nơi lưu, thời gian giữ, có gửi ra ngoài không); với dịch vụ http ở xa cần hồ sơ đánh giá tác động nếu có DLCN hoặc chuyển xuyên biên giới.
 
 **Bổ sung UI-8 (03/11/2026):** đổi dự án của nhiệm vụ chưa bắt đầu từ bảng Thuộc tính không bao giờ hạ nhãn dữ liệu. Nhãn mới là mức cao hơn giữa nhãn của dự án và nhãn đang có, nên rời một dự án Hạn chế thì nhiệm vụ vẫn mang nhãn Hạn chế. Đổi người phụ trách vẫn áp danh sách nhân sự của dự án. Mọi thay đổi ghi `task.updated` (cũ → mới, kể cả đổi nhãn). Backlog chỉ là trạng thái chờ, không tạo thêm dữ liệu.
+
+## Bổ sung 28/12/2026 — Bộ đệm theo phòng (chỉ dẫn thường trực) và kiểm tra máy trên sản phẩm
+
+**Thay đổi:** thêm `buffers/*.md` (bản mặc định, theo git) và `data/buffers/<id>.md` (bản Tom sửa trên máy). CCoding đưa một phần bộ đệm vào prompt của mọi pha thuộc phòng áp dụng, và chạy kiểm tra regex của bộ đệm trên sản phẩm từng hạng mục trước review. Phòng `dev` đổi tên hiển thị thành "Phòng Sản phẩm" (id không đổi). Chi tiết: [BUFFERS.md](BUFFERS.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| `buffers/*.md` (repo) | Chỉ dẫn làm việc, tiêu chí, regex kiểm tra — không có dữ liệu nghiệp vụ hay DLCN | Nội bộ | Dữ liệu khác | Lên GitHub cùng mã nguồn như `agents/*.md`. Không ghi tên khách hàng, tên dự án Bảo mật/Hạn chế (GOV-03) |
+| `data/buffers/<id>.md` (máy) | Bản sửa và bài học Tom thêm | Nội bộ (trần) | Dữ liệu khác | Nằm trong `data/` (bị `.gitignore`), không ghi ra ngoài `data/`. Lưu qua API/CLI bị **từ chối** khi có chuỗi giống khóa bí mật hoặc dấu hiệu DLCN (email, SĐT, CCCD, thẻ) — PRE-04. Mỗi lần lưu/khôi phục ghi `buffer.update` / `buffer.lesson` / `buffer.reset` qua `LogStore` (chuỗi băm) — DET-04, DET-05 |
+| Bộ đệm trong prompt | Như trên | Theo nhãn của nhiệm vụ | — | Đi qua `Orchestrator.call()`: đếm token, ghi `prompts/`, che bí mật luôn và che PII khi nhãn Bảo mật/Hạn chế trước khi gửi runtime ngoài; nhãn Bảo mật/Hạn chế vẫn chỉ chạy runtime cục bộ (GOV-01, PRE-06) |
+| Kiểm tra máy (`buffer.check`) | Mã hạng mục, id kiểm tra; đoạn trích ≤ 140 ký tự hiện trong tin nhắn review | Theo nhãn của nhiệm vụ | — | Chạy cục bộ, không gọi model, không gửi ra ngoài. Nhật ký `buffer.check` chỉ ghi id hạng mục + id kiểm tra (không ghi đoạn trích). Đoạn trích nằm trong transcript của nhiệm vụ (`data/runs/<task>/`), cùng nhãn với sản phẩm gốc |
+
+**Rủi ro còn lại:** bộ đệm là kênh chung giữa các nhiệm vụ của một phòng. Nếu Tom chép thông tin của một dự án Bảo mật/Hạn chế vào bài học (dạng không bị regex bắt, ví dụ tên người, mô tả hệ thống), thông tin đó sẽ đi vào prompt của các nhiệm vụ Nội bộ khác và có thể tới runtime ở nước ngoài (chuyển xuyên biên giới). Biện pháp: trang 🧠 Bộ đệm và `docs/BUFFERS.md` nhắc rõ quy tắc; bài học chỉ ghi ở dạng tổng quát. **[Bắt buộc]** Không ghi dữ liệu của dự án Bảo mật/Hạn chế, tên khách hàng hay DLCN vào bộ đệm. **[Nên có]** Rà `data/buffers/` khi rà định kỳ dữ liệu (DET-02).
+
+Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không thêm luồng ra ngoài mới (bộ đệm đi theo luồng prompt đã đánh giá).
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: tuân thủ mục [Bắt buộc] ở trên.

@@ -79,6 +79,20 @@ import {
   type ToolName,
 } from './types.js';
 import type { BudgetPolicies } from './budgets.js';
+import { buffersFor, lintOutput, type BufferDef } from './buffers.js';
+
+/** Bộ đệm cho pha nghiệm thu: bộ đệm chung + bộ đệm riêng của các phòng đã làm nhiệm vụ (không trùng). */
+function acceptBuffers(registry: Registry, depts: string[]): BufferDef[] {
+  const seen = new Set<string>();
+  const out: BufferDef[] = [];
+  for (const d of depts.length ? depts : [undefined])
+    for (const b of buffersFor(registry.buffers.values(), d))
+      if (!seen.has(b.id)) {
+        seen.add(b.id);
+        out.push(b);
+      }
+  return out;
+}
 
 export interface OrchestratorDeps {
   config: Config;
@@ -233,6 +247,10 @@ export class Orchestrator {
   private locks = new Map<string, Promise<void>>();
   private holds = new Map<string, Omit<AgentState, 'id' | 'since'>>();
   private pauseRequests = new Set<string>();
+  /** "<task>/<hạng mục>" đã chạy thực thi/sửa với công cụ chạy lệnh — kiểm tra máy `runners` của bộ đệm chỉ áp cho các hạng mục này. */
+  private execCapable = new Set<string>();
+  /** "<task>/<hạng mục>" mà người làm đã chạy lệnh kiểm tra (test/typecheck/lint/build) qua công cụ khi thực thi/sửa. */
+  private ranChecks = new Set<string>();
   private resumeTimers = new Map<string, NodeJS.Timeout>();
   /** Nhiệm vụ đang đẩy nhánh (chặn bấm hai lần). */
   private shipping = new Set<string>();
@@ -1113,6 +1131,9 @@ export class Orchestrator {
       for (const [id, st] of this.agentStates)
         if (st.taskId === task.id) this.setAgent(id, { status: 'idle', activity: undefined, taskId: undefined, subtaskId: undefined, phase: undefined });
       for (const [id, h] of this.holds) if (h.taskId === task.id) this.holds.delete(id);
+      // dấu vết cho kiểm tra máy của bộ đệm: giữ khi tạm dừng (tiếp tục trong cùng tiến trình), bỏ khi xong/lỗi/hủy
+      if (task.status !== 'paused')
+        for (const set of [this.execCapable, this.ranChecks]) for (const k of set) if (k.startsWith(`${task.id}/`)) set.delete(k);
       this.save(task, true);
     }
   }
@@ -1142,7 +1163,7 @@ export class Orchestrator {
     const base = { by: cto.id, at: nowIso(), sig, criteria: [], risks: [], followUps: [] };
     let text = '';
     try {
-      const res = await this.call(cto, 'accept', (tools) => P.acceptPrompt(task, items, { changes: task.changes, tools, projectName: project?.name }), {
+      const res = await this.call(cto, 'accept', (tools) => P.acceptPrompt(task, items, { changes: task.changes, tools, projectName: project?.name, buffers: acceptBuffers(registry, task.runs.map((r) => r.department)) }), {
         task,
         project,
         cwd: task.workspace ?? this.workspaceFor(task, project),
@@ -1189,7 +1210,7 @@ export class Orchestrator {
     let result = undefined as ReturnType<typeof parseRoute>;
     let by = 'keywords';
     if (router) {
-      const res = await this.call(router, 'route', () => ({ context: '', prompt: P.routePrompt(task, depts, project) }), {
+      const res = await this.call(router, 'route', () => ({ context: '', prompt: P.routePrompt(task, depts, project, [...registry.buffers.values()]) }), {
         task,
         project,
         cwd: task.workspace ?? this.workspaceFor(task, project),
@@ -1231,7 +1252,26 @@ export class Orchestrator {
       parallelWriters: this.parallelWorktrees(task, project),
       repoMap: this.repoMaps.get(task.id),
       caps: access === 'none' ? undefined : this.capabilities(roster, access, this.gitReadable(task, project)),
+      buffers: this.d.registry.buffersFor(dept.id),
     };
+  }
+
+  /**
+   * Kiểm tra máy của bộ đệm trên sản phẩm từng hạng mục — tất định, CCoding tự chạy trước review (không qua model).
+   * Kiểm tra `runners` chỉ áp cho hạng mục mà người làm thật sự có công cụ chạy lệnh trong lượt thực thi/sửa.
+   */
+  private machineChecks(task: Task, dept: DepartmentDef, items: P.DepInput[]): P.MachineFindings {
+    const checks = this.d.registry.buffersFor(dept.id).flatMap((b) => b.checks);
+    const out: P.MachineFindings = {};
+    if (!checks.length) return out;
+    // lệnh kiểm tra của dự án do CCoding tự chạy = bằng chứng chạy thật cho mọi hạng mục
+    const projectChecked = !!(task.projectChecks?.baseline?.length || task.projectChecks?.latest?.length);
+    for (const i of items) {
+      if (!i.text.trim()) continue;
+      const key = `${task.id}/${i.st.id}`;
+      out[i.st.id] = lintOutput(i.text, checks, { title: i.st.title, description: i.st.description, canRun: this.execCapable.has(key), verified: projectChecked || this.ranChecks.has(key) });
+    }
+    return out;
   }
 
   /** Năng lực công cụ ở pha thực thi của từng người (với quyền của nhiệm vụ) — trưởng phòng giao việc theo đó. */
@@ -1429,13 +1469,14 @@ export class Orchestrator {
           this.setPhase(task, run, 'review');
           const items = done().map((st) => this.depInput(task, st));
           const changes = this.workspaceChanges(task);
+          const machine = this.machineChecks(task, dept, items);
           let reviewTools: ToolName[] = [];
           const res = await this.call(
             reviewer,
             'review',
             (tools) => {
               reviewTools = tools;
-              return P.reviewPrompt(pctx, items, tools, changes);
+              return P.reviewPrompt(pctx, items, tools, changes, machine);
             },
             { ...base, hints: { brief: task.brief, subtasks: items.map((i) => stHint(i.st)), attempt } },
           );
@@ -1453,6 +1494,16 @@ export class Orchestrator {
               const target = [...done()].reverse().find((s) => this.isWriter(registry.agent(s.assignee), task, project)) ?? done().at(-1);
               if (target) review.issues.push({ subtask: target.id, severity: 'blocker', comment: `Lệnh ${regressed.map((c) => `\`${c}\``).join(', ')} đạt trước khi sửa nhưng lỗi sau khi sửa — sửa cho đạt lại (đầu ra ở mục "Lệnh kiểm tra của dự án").` });
             }
+          }
+          // kiểm tra máy của bộ đệm mức major chưa đạt → không duyệt, dù reviewer nói gì (luật bằng mã, LLM chỉ đề xuất)
+          const machineMajor = Object.entries(machine).flatMap(([id, fs]) => fs.filter((f) => f.severity === 'major').map((f) => ({ id, f })));
+          if (machineMajor.length) {
+            if (review.approved) review.summary = `${review.summary} (CCoding: kiểm tra máy của bộ đệm chưa đạt → không duyệt)`;
+            review.approved = false;
+            for (const { id, f } of machineMajor)
+              if (!review.issues.some((i) => i.subtask === id && i.comment.includes(`[${f.check}]`)))
+                review.issues.push({ subtask: id, severity: 'major', comment: `[${f.check}] ${f.message}${f.sample ? ` — trích: "${f.sample}"` : ''}` });
+            this.d.logs.write({ level: 'warn', kind: 'buffer.check', msg: `${dept.short}: ${machineMajor.length} lỗi kiểm tra máy của bộ đệm — ${machineMajor.map(({ id, f }) => `${id}/${f.check}`).join(', ')}`, taskId: task.id, department: dept.id, data: { findings: machineMajor.map(({ id, f }) => ({ subtask: id, check: f.check })) } });
           }
           // bằng chứng: lệnh reviewer thực sự chạy qua công cụ (không chỉ lời khai trong JSON)
           const ran = (res.toolCalls ?? []).filter((tc) => tc.name === 'run_command');
@@ -1472,13 +1523,18 @@ export class Orchestrator {
               : `${sys.length ? `\n🧪 Lệnh kiểm tra (CCoding tự chạy): ${sys.map((r) => `\`${r.command.slice(0, 80)}\` ${r.ok ? '✓' : '✗'}`).join(', ')}${regressed.length ? ' — có lệnh hỏng sau khi sửa' : ''}` : ''}${
                   ran.length ? `\nReviewer đã chạy: ${ran.map((tc) => `\`${tc.args.replace(/^command=/, '').slice(0, 80)}\` ${tc.ok ? '✓' : '✗'}`).join(', ')}` : ''
                 }`;
+          const machineLine = Object.keys(machine).length
+            ? `\n🤖 Kiểm tra máy (bộ đệm): ${Object.entries(machine)
+                .map(([id, fs]) => `${id} ${fs.length ? `✗ ${fs.map((f) => `${f.check}${f.severity === 'major' ? '' : ' (minor)'}`).join(', ')}` : '✓'}`)
+                .join(' · ')}`
+            : '';
           if (verified === false) this.d.logs.write({ level: 'warn', kind: 'review.unverified', msg: `${dept.short}: reviewer không chạy lệnh kiểm tra nào`, taskId: task.id, agentId: reviewer.id, department: dept.id });
           this.message(
             task,
             dept.id,
             reviewer.id,
             'review',
-            `${review.approved ? '✅ Duyệt' : '⚠️ Cần sửa'} — ${review.summary}${review.issues.length ? `\n${review.issues.map((i) => `- [${i.severity}] ${i.subtask}: ${i.comment}`).join('\n')}` : ''}${evidence}`,
+            `${review.approved ? '✅ Duyệt' : '⚠️ Cần sửa'} — ${review.summary}${review.issues.length ? `\n${review.issues.map((i) => `- [${i.severity}] ${i.subtask}: ${i.comment}`).join('\n')}` : ''}${evidence}${machineLine}`,
           );
           targets = run.subtasks.filter((s) => s.status === 'done' && review.issues.some((i) => i.subtask === s.id && i.severity !== 'minor'));
           if (review.approved || !targets.length || attempt === task.options.maxRevisions) break;
@@ -2770,6 +2826,7 @@ export class Orchestrator {
         const web = config.tools.web !== false && (cls === 'public' || cls === 'internal');
         const gitRead = this.gitReadable(task, ctx.project, ctx.cwd);
         const allow = rt.supportsTools && rt.id !== 'mock' ? toolsFor(agent.tools, access, phase, web, gitRead) : [];
+        if (ctx.subtask && (phase === 'execute' || phase === 'revise') && allow.includes('run_command')) this.execCapable.add(`${task.id}/${ctx.subtask.id}`);
         const built = build(allow);
         if (handover && allow.length) built.prompt = `${built.prompt}\n\n${handover}`;
         const fb = this.d.store.activeFeedback(agent.id).map((f) => `${f.rating === 'up' ? '👍 ' : f.rating === 'down' ? '👎 ' : ''}${f.text}`);
@@ -2997,6 +3054,8 @@ export class Orchestrator {
       if (ctx.run) addUsage(ctx.run.usage, delta);
       if (ctx.subtask) addUsage(ctx.subtask.usage, delta);
     }
+    if (ctx.subtask && (phase === 'execute' || phase === 'revise') && (result.toolCalls ?? []).some((tc) => tc.name === 'run_command' && isCheckCommand(tc.args)))
+      this.ranChecks.add(`${task.id}/${ctx.subtask.id}`);
     for (const tc of result.toolCalls ?? [])
       logs.write({
         level: tc.ok ? 'info' : 'warn',

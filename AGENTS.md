@@ -10,6 +10,7 @@
 - Mọi lượt gọi LLM phải đi qua `Orchestrator.call()` để được ghi log, đếm token và áp chính sách dữ liệu — không gọi runtime trực tiếp từ chỗ khác (trừ `agent-exec` trong pane herdr).
 - Log chỉ ghi qua `LogStore` (che PII/bí mật + chuỗi băm). Không ghi dữ liệu ra ngoài `data/`.
 - Thay đổi định dạng `agent.md` ⇒ cập nhật `docs/AGENTS-GUIDE.md` và `test/registry.test.ts`.
+- Thay đổi định dạng bộ đệm (`buffers/*.md`, mục theo pha, cú pháp `checks`) ⇒ cập nhật `docs/BUFFERS.md` và `test/buffers.test.ts`. Bản Tom sửa trên máy nằm trong `data/buffers/`, không ghi vào `buffers/` từ mã.
 
 ## Kiểm tra trước khi commit
 

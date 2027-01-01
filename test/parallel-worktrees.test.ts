@@ -93,6 +93,8 @@ function app(url: string, dataDir: string, parallelWorktrees = true, resolveRoun
     models: { fake: { opus: ['m-ok'], sonnet: ['m-ok'], haiku: ['m-ok'] } },
     tools: { ...base.tools, serializeWriters: true, parallelWorktrees, repoMap: false, ...(resolveRounds !== undefined ? { resolveRounds } : {}) },
     herdr: { ...base.herdr, notify: false, agentPanes: false },
+    // kịch bản về worktree, không về bộ đệm: agent giả chỉ ghi tệp, không chạy lệnh kiểm tra → tắt kiểm tra máy của bộ đệm
+    buffersDir: path.join(dataDir, 'no-buffers'),
   });
 }
 
@@ -370,6 +372,23 @@ test('isWorktreeOf: thư mục con của repo khác (worktree gỡ dở) không 
     const other = initRepo();
     assert.equal(isWorktreeOf(other, repo), false, 'repo khác');
     fs.rmSync(other, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('isWorktreeOf: tên ngắn 8.3 của Windows (vd. TEMP = C:\\Users\\RUNNER~1\\… trên GitHub Actions) vẫn là cùng worktree', { skip: process.platform !== 'win32' }, async (t) => {
+  const { isWorktreeOf } = await import('../src/git.js');
+  const repo = initRepo();
+  const wt = `${repo}-thu-muc-ten-dai`;
+  try {
+    gitc(repo, 'worktree', 'add', '-q', '-b', 'nhanh-ten-dai', wt);
+    const r = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${wt}") do @echo %~sI"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
+    const short = (r.stdout ?? '').trim();
+    if (r.status !== 0 || !short || short.toLowerCase() === wt.toLowerCase()) return t.skip('ổ đĩa không tạo tên ngắn 8.3');
+    assert.ok(isWorktreeOf(short, repo), `tên ngắn ${short}`);
+    assert.ok(isWorktreeOf(wt, repo), 'tên dài');
   } finally {
     fs.rmSync(wt, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });

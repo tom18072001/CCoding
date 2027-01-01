@@ -308,7 +308,7 @@
     const subs = t.runs.flatMap((r) => r.subtasks.filter((s) => s.status === 'done' && s.output && !s.splitTo).map((s) => ({ r, s, v: `${r.department}|${s.id}` })));
     const opt = (c) => {
       const own = owners[c.path] || [];
-      // "phòng|S2" từ nhật ký khớp đúng phòng; "S2" từ commit → ưu tiên phòng chạy SAU (liên phòng: Phát triển sửa repo)
+      // "phòng|S2" từ nhật ký khớp đúng phòng; "S2" từ commit → ưu tiên phòng chạy SAU (liên phòng: Sản phẩm sửa repo)
       const hit = (x) => own.includes(x.v) || own.includes(x.s.id);
       const pick = subs.find((x) => own.includes(x.v))?.v || [...subs].reverse().find((x) => own.includes(x.s.id))?.v || (subs.length === 1 ? subs[0].v : '');
       return `<select data-dc-sub="${esc(c.id)}" aria-label="Hạng mục nhận sửa"><option value="">— chọn hạng mục —</option>${subs

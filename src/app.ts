@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { BudgetPolicies } from './budgets.js';
 import { loadConfig, type Config } from './config.js';
 import { EventBus } from './events.js';
@@ -37,7 +38,7 @@ export function createApp(overrides: Partial<Config> = {}, opts: { root?: string
   const dp = config.dataProtection;
   const logs = new LogStore(config.dataDir, { redactSecrets: dp.redactSecrets, redactPii: dp.redactPii, hashChain: dp.hashChain }, bus);
   const usage = new UsageLedger(config.dataDir, logs, bus);
-  const registry = new Registry(config.agentsDir, config.departmentsDir);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
   const runtimes = new RuntimeManager(config);
   // hạn mức token/ngày tính từ sổ cái; thay đổi sức khỏe runtime phát lên giao diện
   runtimes.setUsageSource((rt, model) => usage.today(rt, model));

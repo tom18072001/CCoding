@@ -98,7 +98,17 @@ export function unmergedFiles(wt: string): string[] {
 }
 
 const samePath = (a: string, b: string) => {
-  const n = (p: string) => path.resolve(p).replace(/[\\/]+$/, '');
+  // realpath.native: Windows trả tên dài cho tên ngắn 8.3 (vd. TEMP = C:\Users\RUNNER~1\… trên GitHub Actions,
+  // còn git trả C:/Users/runneradmin/…) và giải liên kết — không có thì so đường dẫn như đã cho
+  const real = (p: string) => {
+    const r = path.resolve(p);
+    try {
+      return fs.realpathSync.native(r);
+    } catch {
+      return r;
+    }
+  };
+  const n = (p: string) => real(p).replace(/[\\/]+$/, '');
   return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
 };
 

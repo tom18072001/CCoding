@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { buffersFor, loadBuffers, type BufferDef } from './buffers.js';
 import { parseFrontmatter } from './util/frontmatter.js';
 import type { AgentDef, DepartmentDef, Role } from './types.js';
 
@@ -69,20 +70,36 @@ export function parseDepartment(file: string, text: string): DepartmentDef {
   };
 }
 
-/** Nạp toàn bộ agent.md và hồ sơ phòng ban từ đĩa; có thể nạp lại khi file thay đổi. */
+/** Nạp toàn bộ agent.md, hồ sơ phòng ban và bộ đệm từ đĩa; có thể nạp lại khi file thay đổi. */
 export class Registry {
   agents = new Map<string, AgentDef>();
   departments = new Map<string, DepartmentDef>();
+  buffers = new Map<string, BufferDef>();
   errors: string[] = [];
+  /** Cảnh báo không chặn (vd. bộ đệm quá dài). */
+  warnings: string[] = [];
+  readonly buffersDir: string;
 
-  constructor(private agentsDir: string, private departmentsDir: string) {
+  /**
+   * `buffersDir` mặc định là thư mục `buffers` cạnh thư mục phòng ban (bản mặc định, theo git);
+   * `localBuffersDir` (thường là `data/buffers`) chứa bản Tom sửa trên máy, đè bản mặc định cùng id.
+   */
+  constructor(private agentsDir: string, private departmentsDir: string, buffersDir?: string, readonly localBuffersDir?: string) {
+    this.buffersDir = buffersDir ?? path.join(path.dirname(departmentsDir), 'buffers');
     this.reload();
+  }
+
+  /** Bộ đệm áp cho một phòng (bộ đệm chung trước). */
+  buffersFor(deptId: string | undefined): BufferDef[] {
+    return buffersFor(this.buffers.values(), deptId);
   }
 
   reload(): void {
     const agents = new Map<string, AgentDef>();
     const departments = new Map<string, DepartmentDef>();
     const errors: string[] = [];
+    const loaded = loadBuffers(this.buffersDir, this.localBuffersDir);
+    errors.push(...loaded.errors);
     walk(this.departmentsDir).forEach((f) => {
       try {
         const d = parseDepartment(f, fs.readFileSync(f, 'utf8'));
@@ -109,9 +126,13 @@ export class Registry {
       if (!d.lead || !agents.has(d.lead)) d.lead = d.members.find((m) => agents.get(m)?.role === 'lead') ?? d.members[0] ?? '';
       if (!d.reviewer || !agents.has(d.reviewer)) d.reviewer = d.members.find((m) => agents.get(m)?.role === 'reviewer') ?? '';
     }
+    for (const b of loaded.buffers)
+      for (const d of b.applies) if (d !== '*' && !departments.has(d)) errors.push(`Bộ đệm ${b.id}: phòng "${d}" không tồn tại`);
     this.agents = agents;
     this.departments = departments;
+    this.buffers = new Map(loaded.buffers.map((b) => [b.id, b]));
     this.errors = errors;
+    this.warnings = loaded.warnings;
   }
 
   agent(id: string): AgentDef {

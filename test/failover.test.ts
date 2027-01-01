@@ -270,7 +270,10 @@ test('mất kết nối giữa vòng lặp công cụ: thử lại lượt đó;
     const toolMsgs = body.messages.filter((m: { role: string }) => m.role === 'tool').length;
     if (toolMsgs > 0 && dropTimes > 0) {
       dropTimes--;
-      res.destroy(); // mất kết nối
+      // mất kết nối GIỮA luồng (đã gửi header) — rớt trước khi có phản hồi thì fetch tự gửi lại (test riêng bên dưới)
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': dang tra loi\n\n');
+      setTimeout(() => res.destroy(), 20);
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -304,6 +307,127 @@ test('mất kết nối giữa vòng lặp công cụ: thử lại lượt đó;
   } finally {
     srv.close();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('isDroppedBeforeResponse: chỉ nhận lỗi kết nối bị đóng/reset trước khi có phản hồi', async () => {
+  const { isDroppedBeforeResponse } = await import('../src/runtimes/common.js');
+  const failed = (cause: unknown) => Object.assign(new TypeError('fetch failed'), { cause });
+  assert.ok(isDroppedBeforeResponse(failed(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }))));
+  assert.ok(isDroppedBeforeResponse(failed(Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }))));
+  assert.ok(isDroppedBeforeResponse(failed(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))));
+  assert.ok(isDroppedBeforeResponse(failed(new Error('socket hang up'))));
+  assert.equal(isDroppedBeforeResponse(failed(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }))), false, 'máy chủ không chạy — gửi lại ngay vô ích');
+  assert.equal(isDroppedBeforeResponse(failed(Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }))), false);
+  assert.equal(isDroppedBeforeResponse(new DOMException('This operation was aborted', 'AbortError')), false, 'hủy');
+  assert.equal(isDroppedBeforeResponse(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), false, 'hết giờ');
+  assert.equal(isDroppedBeforeResponse(new TypeError('fetch failed')), false, 'không rõ nguyên nhân');
+  assert.equal(isDroppedBeforeResponse(undefined), false);
+});
+
+/**
+ * Máy chủ giả có thể làm rớt kết nối của lượt gọi kế tiếp: `reset` = RST (ECONNRESET), `close` = đóng sau khi đọc yêu cầu
+ * (undici: other side closed), `midstream` = rớt sau khi đã gửi header (không được gửi lại). Đếm yêu cầu và kết nối TCP.
+ */
+async function droppingServer(reply: (res: http.ServerResponse, url: string) => void) {
+  const st = { requests: 0, connections: 0, drops: [] as Array<'reset' | 'close' | 'midstream'> };
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req);
+    st.requests++;
+    const drop = st.drops.shift();
+    if (drop === 'reset') return req.socket.resetAndDestroy();
+    if (drop === 'close') return req.socket.destroy();
+    if (drop === 'midstream') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': dang tra loi\n\n');
+      setTimeout(() => res.destroy(), 20);
+      return;
+    }
+    reply(res, req.url ?? '');
+  });
+  srv.on('connection', () => st.connections++);
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  return { srv, st, base: `http://127.0.0.1:${(srv.address() as AddressInfo).port}` };
+}
+
+test('openai-api: kết nối keep-alive bị máy chủ đóng trước khi trả lời → gửi lại đúng một lần trên kết nối mới', async () => {
+  const { srv, st, base } = await droppingServer((res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ model: 'm', choices: [{ delta: { content: '## Tóm tắt\nXong.' }, finish_reason: 'stop' }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  try {
+    const { OpenAiApiRuntime } = await import('../src/runtimes/api.js');
+    const { RuntimeError } = await import('../src/runtimes/errors.js');
+    const { parseAgent } = await import('../src/registry.js');
+    const rt = new OpenAiApiRuntime({ baseUrl: `${base}/v1`, tags: 'none' }, {}, 'keepalive');
+    const agent = parseAgent('a.md', '---\nid: backend-dev\nname: Backend\ndepartment: dev\nrole: member\n---\nbody');
+    const req = { agent, phase: 'discuss' as const, system: 's', prompt: 'p', model: 'm', cwd: os.tmpdir(), tools: [], allowTools: false, timeoutMs: 10000, meta: { taskId: 'T-x', department: 'dev', callId: 'c1' } };
+    // lượt đầu mở kết nối keep-alive; các lượt sau dùng lại kết nối đó
+    assert.equal((await rt.run(req, {})).text, '## Tóm tắt\nXong.');
+    assert.deepEqual([st.requests, st.connections], [1, 1]);
+    for (const [drop, code] of [['reset', /ECONNRESET/], ['close', /UND_ERR_SOCKET/]] as const) {
+      const before = { ...st };
+      const activity: string[] = [];
+      st.drops.push(drop);
+      const ok = await rt.run(req, { onActivity: (a) => activity.push(a) });
+      assert.equal(ok.text, '## Tóm tắt\nXong.', `${drop}: gửi lại rồi xong`);
+      assert.equal(st.requests - before.requests, 2, `${drop}: đúng một lần gửi lại`);
+      assert.equal(st.connections - before.connections, 1, `${drop}: lần gửi lại đi trên kết nối TCP mới`);
+      assert.match(ok.diag ?? '', /kết nối bị đóng trước khi có phản hồi .*đã gửi lại/);
+      assert.match(ok.diag ?? '', code);
+      assert.ok(activity.some((a) => /gửi lại một lần/.test(a)), `${drop}: báo hoạt động`);
+    }
+    // rớt cả lần gửi lại → không thử thêm, lỗi kết nối để điều phối chuyển tài nguyên
+    let before = st.requests;
+    st.drops.push('reset', 'reset');
+    await assert.rejects(() => rt.run(req, {}), (e: unknown) => e instanceof RuntimeError && e.kind === 'transient' && /ECONNRESET/.test(e.message));
+    assert.equal(st.requests - before, 2, 'chỉ gửi lại một lần');
+    // đã nhận header rồi mới rớt: máy chủ đã xử lý yêu cầu → KHÔNG gửi lại (tránh tính phí hai lần)
+    before = st.requests;
+    st.drops.push('midstream');
+    await assert.rejects(() => rt.run(req, {}), (e: unknown) => e instanceof RuntimeError && e.kind === 'transient');
+    assert.equal(st.requests - before, 1, 'rớt giữa luồng không gửi lại ở tầng fetch');
+    // đã hủy thì không gửi lại
+    before = st.requests;
+    st.drops.push('reset');
+    const ac = new AbortController();
+    await assert.rejects(() => rt.run(req, { signal: ac.signal, onActivity: () => ac.abort() }));
+    assert.equal(st.requests - before, 1, 'hủy trong lúc chờ gửi lại → không gửi');
+  } finally {
+    srv.close();
+    srv.closeAllConnections();
+  }
+});
+
+test('anthropic-api: kết nối bị đóng trước khi trả lời → gửi lại một lần', async () => {
+  const { srv, st, base } = await droppingServer((res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const ev = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+    ev({ type: 'message_start', message: { model: 'claude-x', usage: { input_tokens: 10 } } });
+    ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Xong.' } });
+    ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } });
+    res.end();
+  });
+  const envName = 'CCODING_TEST_ANTHROPIC_KEY';
+  process.env[envName] = 'khoa-thu';
+  try {
+    const { AnthropicApiRuntime } = await import('../src/runtimes/api.js');
+    const { parseAgent } = await import('../src/registry.js');
+    const rt = new AnthropicApiRuntime({ baseUrl: base, apiKeyEnv: envName }, {});
+    const agent = parseAgent('a.md', '---\nid: backend-dev\nname: Backend\ndepartment: dev\nrole: member\n---\nbody');
+    const req = { agent, phase: 'discuss' as const, system: 's', prompt: 'p', model: 'claude-x', cwd: os.tmpdir(), tools: [], allowTools: false, timeoutMs: 10000, meta: { taskId: 'T-x', department: 'dev', callId: 'c1' } };
+    assert.equal((await rt.run(req, {})).text, 'Xong.');
+    st.drops.push('close');
+    const activity: string[] = [];
+    assert.equal((await rt.run(req, { onActivity: (a) => activity.push(a) })).text, 'Xong.');
+    assert.deepEqual([st.requests, st.connections], [3, 2], 'lần gửi lại đi trên kết nối mới');
+    assert.ok(activity.some((a) => /gửi lại một lần/.test(a)));
+  } finally {
+    delete process.env[envName];
+    srv.close();
+    srv.closeAllConnections();
   }
 });
 
