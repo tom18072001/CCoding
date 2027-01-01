@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { quickRun, runProcess } from './spawn.js';
+import { RuntimeError } from './errors.js';
 import { estimateTokens } from '../util/tokens.js';
 import { writeText } from '../util/fsx.js';
 import { combinedPrompt } from './common.js';
@@ -13,6 +16,52 @@ function promptAsArg(req: RunRequest, limit = 20000): string {
   const rel = path.join('.ccoding', 'prompts', `${req.meta.callId}.md`);
   writeText(path.join(req.cwd, rel), full);
   return `Đọc KỸ và thực hiện ĐẦY ĐỦ yêu cầu trong file ${rel.replace(/\\/g, '/')} (nằm trong thư mục làm việc hiện tại). Câu trả lời cuối cùng của bạn phải chứa toàn bộ sản phẩm theo đúng định dạng được yêu cầu trong file đó.`;
+}
+
+// ── Cô lập MCP cho CLI không có cờ tắt MCP ──────────────────────────────────────
+
+/** Tệp JSON dạng `{ "mcpServers": { … } }` có ít nhất một server (đọc lỗi → coi là có: thà bỏ lượt còn hơn nạp mù). */
+function jsonHasServers(file: string): boolean {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { mcpServers?: Record<string, unknown> };
+    return !!j && typeof j.mcpServers === 'object' && j.mcpServers !== null && Object.keys(j.mcpServers).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** config.toml của Codex có bảng `[mcp_servers.…]` hoặc khóa `mcp_servers = …`. */
+function tomlHasServers(file: string): boolean {
+  try {
+    return /^\s*(\[\s*mcp_servers\b|mcp_servers\s*=)/m.test(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Các tệp cấu hình MCP mà CLI sẽ TỰ nạp khi chạy ở `cwd` (cấp người dùng + cấp dự án). Codex và Kimi Code không có cờ kiểu
+ * `--strict-mcp-config` của Claude Code, nên CCoding không tắt được chúng — chỉ phát hiện được. Rỗng = không có MCP nào.
+ * Kimi Code đọc `$KIMI_CODE_HOME/mcp.json`, `<cwd>/.kimi-code/mcp.json` và cả `<cwd>/.mcp.json` (tương thích Claude);
+ * Codex đọc `$CODEX_HOME/config.toml` và `<cwd>/.codex/config.toml` (dự án tin cậy).
+ */
+export function mcpConfigSources(cli: 'codex' | 'kimi', cwd: string, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
+  const candidates =
+    cli === 'kimi'
+      ? [path.join(env.KIMI_CODE_HOME || path.join(home, '.kimi-code'), 'mcp.json'), path.join(cwd, '.kimi-code', 'mcp.json'), path.join(cwd, '.mcp.json')]
+      : [path.join(env.CODEX_HOME || path.join(home, '.codex'), 'config.toml'), path.join(cwd, '.codex', 'config.toml')];
+  return candidates.filter((f) => fs.existsSync(f) && (f.endsWith('.toml') ? tomlHasServers(f) : jsonHasServers(f)));
+}
+
+/** Từ chối lượt gọi khi CLI sẽ nạp MCP ngoài chính sách của CCoding (lỗi "fatal": không khóa runtime, chuyển runtime kế tiếp). */
+function refuseUncontainedMcp(cli: 'codex' | 'kimi', label: string, cfg: RuntimeConfig, cwd: string): void {
+  if (cfg.allowMcp) return;
+  const found = mcpConfigSources(cli, cwd);
+  if (found.length)
+    throw new RuntimeError(
+      `${label} sẽ tự nạp MCP server từ ${found.map((f) => f.replace(/\\/g, '/')).join(', ')} mà CCoding không tắt được — bỏ qua runtime này cho thư mục làm việc này (đặt runtimes.${cli}-cli.allowMcp = true nếu chấp nhận)`,
+      'fatal',
+    );
 }
 
 // ── Codex CLI ────────────────────────────────────────────────────────────────
@@ -73,6 +122,7 @@ export class CodexCliRuntime implements Runtime {
   }
 
   async run(req: RunRequest, hooks: RunHooks): Promise<RunResult> {
+    refuseUncontainedMcp('codex', this.label, this.cfg, req.cwd);
     const started = Date.now();
     const model = this.models[req.model];
     const sandbox = req.allowTools ? this.cfg.sandbox ?? 'workspace-write' : 'read-only';
@@ -167,6 +217,7 @@ export class KimiCliRuntime implements Runtime {
   }
 
   async run(req: RunRequest, hooks: RunHooks): Promise<RunResult> {
+    refuseUncontainedMcp('kimi', this.label, this.cfg, req.cwd);
     const started = Date.now();
     const model = this.models[req.model];
     const args = ['-p', promptAsArg(req), '--output-format', 'stream-json'];

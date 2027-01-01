@@ -2798,6 +2798,24 @@ export class Orchestrator {
         const at = runtimes.earliestRecovery();
         throw new PauseSignal('quota', `${NO_RUNTIME_PREFIX}${skipped.length ? `: ${skipped.join('; ')}` : ' (chưa cấu hình hoặc không kết nối được)'}`, at ?? Date.now() + 5 * 60_000);
       }
+      const access = this.toolAccess(task, ctx.project);
+      // tra cứu web chỉ với dữ liệu Công khai/Nội bộ (truy vấn đi ra máy tìm kiếm bên ngoài)
+      const web = config.tools.web !== false && (cls === 'public' || cls === 'internal');
+      const gitRead = this.gitReadable(task, ctx.project, ctx.cwd);
+      // pha thực thi/sửa cần công cụ (đọc/ghi tệp, chạy lệnh, tra cứu) → không chạy trên runtime không có công cụ
+      // (anthropic-api, process/http ngoài): làm "trên giấy" rồi báo xong là lỗi tệ hơn chờ runtime có công cụ mở lại
+      if ((phase === 'execute' || phase === 'revise') && toolsFor(agent.tools, access, phase, web, gitRead).length) {
+        const capable = list.filter((c) => c.runtime.supportsTools || c.runtime.id === 'mock');
+        if (capable.length < list.length) {
+          const dropped = list.filter((c) => !capable.includes(c)).map((c) => c.label);
+          logs.write({ level: 'info', kind: 'runtime.notools', msg: `${agent.name}: bỏ qua runtime không có công cụ cho bước ${ACTIVITY_BY_PHASE[phase].toLowerCase()}: ${dropped.join(', ')}`, taskId: task.id, agentId: agent.id, department: deptId, subtaskId: ctx.subtask?.id, phase, data: { callId, dropped } });
+          if (!capable.length) {
+            const at = runtimes.earliestRecovery();
+            throw new PauseSignal('quota', `${NO_RUNTIME_PREFIX} có công cụ cho bước ${ACTIVITY_BY_PHASE[phase].toLowerCase()}${ctx.subtask ? ` ${ctx.subtask.id}` : ''} (chỉ còn ${dropped.join(', ')} — không đọc/ghi tệp hay chạy lệnh được)`, at ?? Date.now() + 5 * 60_000);
+          }
+          list.splice(0, list.length, ...capable);
+        }
+      }
       // pha nặng: model nhanh trước model chậm (kể cả khi model nhanh vừa bị 429 và đang bị xếp sau); nếu model nhanh chỉ tạm nghỉ
       // vì quota/giới hạn tốc độ và sắp mở lại thì tạm dừng chờ thay vì chạy bằng model chậm (P6)
       const waitMs = Math.max(0, config.runtime.waitForFastMs ?? 30 * 60_000);
@@ -2807,7 +2825,6 @@ export class Orchestrator {
         if (fast.length && fast.length < list.length) list.splice(0, list.length, ...fast, ...list.filter((c) => runtimes.isSlow(c)));
       }
       const maxTry = Math.min(list.length, Math.max(1, config.runtime.maxFailover));
-      const access = this.toolAccess(task, ctx.project);
       for (let i = 0; i < maxTry; i++) {
         cand = list[i];
         const rt = cand.runtime;
@@ -2822,9 +2839,6 @@ export class Orchestrator {
             throw new PauseSignal('quota', `Chờ model nhanh ${fr.label} (${fr.reason ?? 'tạm nghỉ'}) mở lại lúc ${at} thay vì chạy bước ${WAIT_PHASE_LABEL[phase] ?? ACTIVITY_BY_PHASE[phase].toLowerCase()}${ctx.subtask ? ` ${ctx.subtask.id}` : ''} bằng model chậm ${cand.label}`, fr.until + 15_000, 'Chờ model nhanh — đã tạm dừng');
           }
         }
-        // tra cứu web chỉ với dữ liệu Công khai/Nội bộ (truy vấn đi ra máy tìm kiếm bên ngoài)
-        const web = config.tools.web !== false && (cls === 'public' || cls === 'internal');
-        const gitRead = this.gitReadable(task, ctx.project, ctx.cwd);
         const allow = rt.supportsTools && rt.id !== 'mock' ? toolsFor(agent.tools, access, phase, web, gitRead) : [];
         if (ctx.subtask && (phase === 'execute' || phase === 'revise') && allow.includes('run_command')) this.execCapable.add(`${task.id}/${ctx.subtask.id}`);
         const built = build(allow);

@@ -475,3 +475,17 @@ Khuyến nghị: trước khi cắm agent ngoài cho dự án Bảo mật/Hạn 
 Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không thêm luồng ra ngoài mới (bộ đệm đi theo luồng prompt đã đánh giá).
 
 **Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: tuân thủ mục [Bắt buộc] ở trên.
+
+## Bổ sung 01/01/2027 — G0 harness: cô lập runtime, runtime không công cụ, số đo nền (`ccoding baseline`)
+
+**Thay đổi:** (1) `codex-cli` và `kimi-cli` từ chối lượt gọi khi CLI sẽ tự nạp MCP server từ cấu hình người dùng hoặc thư mục làm việc (`allowMcp` để chấp nhận); (2) test giữ `--strict-mcp-config --setting-sources project,local` của `claude-cli`; (3) runtime chỉ viết chữ (`anthropic-api`, `process`/`http`, `mock`) không nhận bước thực thi/sửa khi agent có công cụ — chỉ còn chúng thì nhiệm vụ tạm dừng; (4) lệnh `ccoding baseline` tính số đo nền từ lịch sử. Chi tiết: [RUNTIMES.md](RUNTIMES.md), báo cáo `reports/Đánh giá harness và MCP cho CCoding.md`.
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| Kiểm tra cấu hình MCP của Codex/Kimi | Đọc `~/.codex/config.toml`, `~/.kimi-code/mcp.json`, `.mcp.json`, `.codex/config.toml`, `.kimi-code/mcp.json` của thư mục làm việc — chỉ xem có khóa `mcp_servers`/`mcpServers` | — | Dữ liệu khác | Chỉ đọc, không lưu nội dung; thông báo lỗi chỉ nêu **đường dẫn** tệp (không nêu tên server, lệnh, khóa). Đóng một luồng ra ngoài ngoài kiểm soát: MCP server cấp người dùng có thể gửi dữ liệu nhiệm vụ tới dịch vụ bên thứ ba mà không qua nhãn dữ liệu (PRE-06, GOV-01) |
+| Bỏ runtime không công cụ ở bước thực thi/sửa | Không thêm dữ liệu | — | — | Chỉ đổi lựa chọn runtime trong tập đã được phép theo nhãn; không mở runtime mới. Log `runtime.notools` ghi tên agent, bước, nhãn runtime bị bỏ qua (không có nội dung) |
+| `ccoding baseline` → `data/analysis/baseline-<ngày>.{json,md}` | Số đếm và tỉ lệ theo phòng, theo pha, theo vai; **mã** nhiệm vụ (chỉ ở mục "thực thi trên runtime không công cụ") | Nội bộ | Dữ liệu khác | Đọc `task.json` + `calls.jsonl` cục bộ, không gọi model, không gửi ra ngoài. Không chép đề bài, tiêu đề, sản phẩm hay kết quả công cụ (GOV-03, PRE-06). Chỉ ghi khi có `--save`, vào `data/` (bị `.gitignore`) |
+
+Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không thêm luồng ra ngoài mới (bớt một luồng tiềm ẩn). Dữ liệu thật trong `data/runs/` chỉ được **đếm**, không dùng làm dữ liệu đo trên DEV/UAT; bộ đề eval về sau phải viết lại bằng dữ liệu tổng hợp hoặc công khai.
+
+**Kết luận: ĐẠT.**

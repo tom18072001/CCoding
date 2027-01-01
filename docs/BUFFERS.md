@@ -16,7 +16,7 @@ Phòng `dev` nay hiển thị là **Phòng Sản phẩm** (id giữ nguyên `dev
 
 Theo bài nói "All Code Is Slop (Except Mine)" của Lauren Tan (AI Engineer, 11/2026): sửa lỗi lặp lại của agent bằng thiết kế mã trước, rồi kiểm tra tĩnh (lint, type, test), rồi chạy thật để xác minh; lời dặn trong tệp hướng dẫn là tầng mỏng nhất. Bộ đệm theo đúng thứ tự đó:
 
-1. **Kiểm tra máy** (`checks` trong frontmatter) — CCoding chạy trên sản phẩm của từng hạng mục, ngay trước review, không qua model. Kết quả hiện cho reviewer trong mục "Kiểm tra máy của bộ đệm" và trên tin nhắn review (`🤖 Kiểm tra máy (bộ đệm): S1 ✓ · S2 ✗ …`). Kiểm tra mức **major** chưa đạt thì hạng mục **không được duyệt** dù reviewer nói gì, và được giao sửa (giống lệnh kiểm tra của dự án bị hồi quy). Mức **minor** chỉ báo cho reviewer.
+1. **Kiểm tra máy** (`checks` trong frontmatter) — CCoding chạy trên **văn bản báo cáo bàn giao** của từng hạng mục (câu trả lời cuối của agent), ngay trước review, không qua model. Đây là kiểm tra hình thức của lời khai (có mục "Đã kiểm chứng", có nguồn, không có câu cấm…), **chưa phải** kiểm tra trên mã hay diff trong worktree: agent viết đúng khuôn mà mã sai thì vẫn lọt. Kết quả hiện cho reviewer trong mục "Kiểm tra máy của bộ đệm" và trên tin nhắn review (`🤖 Kiểm tra máy (bộ đệm): S1 ✓ · S2 ✗ …`). Kiểm tra mức **major** chưa đạt thì hạng mục **không được duyệt** dù reviewer nói gì, và được giao sửa (giống lệnh kiểm tra của dự án bị hồi quy). Mức **minor** chỉ báo cho reviewer.
 2. **Văn xuôi** (các mục `##`) — vào prompt theo pha, mỗi pha chỉ nhận mục nó cần, có trần độ dài.
 
 Khi Tom phải sửa cùng một lỗi lần thứ hai: thêm một kiểm tra máy trước. Chỉ khi máy không kiểm được mới ghi thêm một dòng "Bài học".

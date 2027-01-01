@@ -7,7 +7,7 @@ Mỗi lượt gọi agent được giao cho một **runtime**. Thứ tự chọn
 3. `runtime:` trong frontmatter agent.md (mặc định `inherit`)
 4. `runtime.default` trong cấu hình (`auto`)
 
-Thứ tự `auto` mặc định: `claude-cli → bifrost → anthropic-api → openai-api → codex-cli → kimi-cli → ollama → mock`.
+Thứ tự `auto` trong `ccoding.config.json`: `claude-cli → anthropic-api → codex-cli → kimi-cli → ollama → mock` (`bifrost`, `openai-api` tắt sẵn; bật và xếp lại trong `ccoding.local.json`). Runtime chỉ viết chữ (`anthropic-api`, `process`/`http`, `mock`) bị bỏ qua ở bước thực thi/sửa khi agent có công cụ (log `runtime.notools`); chỉ còn chúng thì nhiệm vụ **tạm dừng** chờ runtime có công cụ, không làm "trên giấy".
 
 Runtime được chỉ định nhưng **chưa sẵn sàng** hoặc **bị chặn bởi nhãn dữ liệu** ⇒ rơi về `auto` và ghi cảnh báo `runtime.fallback` vào log. `auto` duyệt `runtime.order` và chọn runtime đầu tiên vừa sẵn sàng vừa được phép. `mock` chỉ được dùng khi nằm trong `runtime.order` (cấu hình máy thật nên bỏ `mock` khỏi `order` để không bao giờ nhận sản phẩm giả).
 
@@ -55,17 +55,20 @@ Runtime API tương thích OpenAI có `supportsTools` (mặc định bật; Olla
 - Pha thực thi/sửa: `--tools <tools trong agent.md> --permission-mode acceptEdits` (đổi bằng `runtimes.claude-cli.permissionMode`); pha họp/định tuyến: không công cụ; pha kế hoạch/review/tổng hợp/nghiệm thu: chỉ công cụ đọc.
 - Token & chi phí **chính xác** từ sự kiện `result` (input, output, cache đọc/ghi, `total_cost_usd`).
 - Model: `opus` / `sonnet` / `haiku` dùng thẳng alias.
+- **Cô lập**: luôn có `--strict-mcp-config --setting-sources project,local` (trừ khi `runtimes.claude-cli.userSettings: true`). Cờ thứ nhất bỏ mọi MCP server không do CCoding truyền, kể cả `.mcp.json` trong repo đang làm (chế độ `-p` nạp nó không hỏi); cờ thứ hai bỏ plugin/hook/MCP cấp người dùng — đo 28/10: mỗi lượt gọi từ ~93k xuống ~7,6k token ngữ cảnh. `test/runtime-isolation.test.ts` giữ hai cờ này.
 
 ### `codex-cli` — OpenAI Codex
 - `codex exec --json --skip-git-repo-check --sandbox workspace-write|read-only [-m model] -`.
 - Token từ sự kiện `turn.completed` (input gồm cả cache → tách riêng). Đặt model trong `models.codex-cli`.
+- **Cô lập MCP**: `codex exec` không có cờ tắt MCP như `--strict-mcp-config`, và tự nạp `[mcp_servers.*]` trong `$CODEX_HOME/config.toml` (mặc định `~/.codex`) cùng `<thư mục làm việc>/.codex/config.toml`. Có server nào thì CCoding **từ chối lượt gọi** (lỗi `fatal`, chuyển sang runtime kế tiếp) thay vì để agent dùng công cụ ngoài chính sách. Chấp nhận thì đặt `runtimes.codex-cli.allowMcp: true`.
 
 ### `kimi-cli` — Kimi Code
 - `kimi -p "<prompt>" --output-format stream-json [-m model]`. Prompt dài > 20k ký tự được ghi ra `.ccoding/prompts/<id>.md` trong workspace và agent được dặn đọc file đó.
 - Nếu CLI không báo usage ⇒ token **ước lượng** (đánh dấu `estimated`, UI hiện `≈`).
+- **Cô lập MCP**: Kimi Code tự nạp `$KIMI_CODE_HOME/mcp.json` (mặc định `~/.kimi-code`), `<thư mục làm việc>/.kimi-code/mcp.json` và cả `.mcp.json` ở gốc thư mục làm việc (tương thích Claude); không có cờ tắt. Tệp nào có `mcpServers` khác rỗng thì CCoding từ chối lượt như Codex; `runtimes.kimi-cli.allowMcp: true` để chấp nhận.
 
 ### `anthropic-api`
-- Messages API (stream), khóa ở `$ANTHROPIC_API_KEY` (đổi tên biến bằng `apiKeyEnv`). Không dùng công cụ — agent trả sản phẩm dạng văn bản/khối code.
+- Messages API (stream), khóa ở `$ANTHROPIC_API_KEY` (đổi tên biến bằng `apiKeyEnv`). Không dùng công cụ — agent trả sản phẩm dạng văn bản/khối code. Vì vậy không nhận bước thực thi/sửa của agent có công cụ (xem thứ tự `auto` ở trên); vẫn dùng cho định tuyến, lập kế hoạch, họp, tổng hợp.
 - Model: `models.anthropic-api` ánh xạ alias → id (mặc định `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`).
 
 ### `openai-api` — mọi API tương thích OpenAI

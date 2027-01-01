@@ -37,6 +37,11 @@ export interface RuntimeConfig {
   useApiKey?: boolean;
   /** claude-cli: true = nạp cả cấu hình cấp người dùng (~/.claude: plugin, MCP, hook); mặc định false — gọn ngữ cảnh, đúng chính sách CCoding. */
   userSettings?: boolean;
+  /**
+   * codex-cli / kimi-cli: true = vẫn chạy khi thư mục làm việc hoặc cấu hình người dùng có MCP server mà CLI tự nạp
+   * (CCoding không tắt được bằng cờ). Mặc định false — runtime tự từ chối lượt đó, CCoding chuyển sang runtime kế tiếp.
+   */
+  allowMcp?: boolean;
   sandbox?: string;
   baseUrl?: string;
   apiKeyEnv?: string;

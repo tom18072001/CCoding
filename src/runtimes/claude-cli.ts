@@ -25,6 +25,46 @@ const CLAUDE_TOOL_NAMES: Record<string, string> = {
   WebSearch: 'web_search',
 };
 
+/**
+ * Tham số dòng lệnh + biến môi trường cho một lượt `claude -p` — tách riêng để test giữ được các cờ cô lập
+ * (`--strict-mcp-config`, `--setting-sources`) mà không cần chạy Claude Code thật.
+ */
+export function claudeArgs(cfg: RuntimeConfig, req: RunRequest, model: string): { args: string[]; env: NodeJS.ProcessEnv } {
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--no-session-persistence'];
+  const env: NodeJS.ProcessEnv = {};
+  if (req.allowTools && req.tools.length) {
+    args.push('--tools', req.tools.join(','), '--permission-mode', cfg.permissionMode ?? 'acceptEdits');
+    // Hook PreToolUse áp cùng chính sách với vòng công cụ của CCoding (lệnh cấm mặc định + denyCommands
+    // của dự án + chặn tạo/chuyển nhánh) và giữ mọi thao tác tệp trong thư mục làm việc của nhiệm vụ.
+    const policy = req.toolPolicy;
+    const guard = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'claude-guard.js').replace(/\\/g, '/');
+    const settings = { hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `node "${guard}"`, timeout: 15 }] }] } };
+    args.push('--settings', JSON.stringify(settings));
+    env.CCODING_GUARD = JSON.stringify({
+      root: policy?.root ?? req.cwd,
+      deny: policy?.denyCommands ?? [],
+      allowGitCommit: policy?.allowGitCommit ?? false,
+      // vai trò không có quyền chạy lệnh: Bash chỉ để xem lịch sử git (tương ứng git_read của vòng công cụ CCoding)
+      shell: policy?.gitReadOnly ? 'git-read' : 'full',
+      // giới hạn khảo sát như vòng công cụ của CCoding: chỉ ở pha phải tạo sản phẩm bằng tệp (thực thi/sửa)
+      readsBeforeWrite: policy?.expectWrites && policy.guardState ? policy.readsBeforeWrite ?? 0 : 0,
+      state: policy?.guardState,
+    });
+    // cắt đầu ra lệnh shell (kết quả công cụ bị gửi lại ở mọi lượt sau) — chỉ khi nhiệm vụ/cấu hình đặt (benchtest trước khi đổi mặc định)
+    if (policy?.bashMaxOutput && policy.bashMaxOutput > 0) env.BASH_MAX_OUTPUT_LENGTH = String(Math.floor(policy.bashMaxOutput));
+    // công cụ đã được CCoding cấp theo quyền dự án/pha → chạy không hỏi (chế độ -p không hỏi được); hook vẫn chặn trước
+    args.push('--allowedTools', req.tools.join(','));
+  } else {
+    args.push('--tools', '');
+  }
+  // Không nạp MCP/plugin/hook cấu hình cấp người dùng: mỗi lượt gọi bớt ~85k token ngữ cảnh (đo 28/10: 93k → 7,6k)
+  // và agent không chạm công cụ ngoài chính sách của CCoding. --strict-mcp-config còn chặn `.mcp.json` nằm trong repo
+  // đang làm (chế độ -p nạp nó không hỏi) — test/runtime-isolation.test.ts giữ cờ này. Đặt userSettings: true để nạp lại.
+  if (!cfg.userSettings) args.push('--strict-mcp-config', '--setting-sources', 'project,local');
+  args.push(...(cfg.extraArgs ?? []));
+  return { args, env };
+}
+
 interface ClaudeUsage {
   input_tokens?: number;
   output_tokens?: number;
@@ -142,37 +182,7 @@ export class ClaudeCliRuntime implements Runtime {
   async run(req: RunRequest, hooks: RunHooks): Promise<RunResult> {
     const started = Date.now();
     const model = this.models[req.model] ?? req.model;
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--no-session-persistence'];
-    const env: NodeJS.ProcessEnv = {};
-    if (req.allowTools && req.tools.length) {
-      args.push('--tools', req.tools.join(','), '--permission-mode', this.cfg.permissionMode ?? 'acceptEdits');
-      // Hook PreToolUse áp cùng chính sách với vòng công cụ của CCoding (lệnh cấm mặc định + denyCommands
-      // của dự án + chặn tạo/chuyển nhánh) và giữ mọi thao tác tệp trong thư mục làm việc của nhiệm vụ.
-      const policy = req.toolPolicy;
-      const guard = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'claude-guard.js').replace(/\\/g, '/');
-      const settings = { hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `node "${guard}"`, timeout: 15 }] }] } };
-      args.push('--settings', JSON.stringify(settings));
-      env.CCODING_GUARD = JSON.stringify({
-        root: policy?.root ?? req.cwd,
-        deny: policy?.denyCommands ?? [],
-        allowGitCommit: policy?.allowGitCommit ?? false,
-        // vai trò không có quyền chạy lệnh: Bash chỉ để xem lịch sử git (tương ứng git_read của vòng công cụ CCoding)
-        shell: policy?.gitReadOnly ? 'git-read' : 'full',
-        // giới hạn khảo sát như vòng công cụ của CCoding: chỉ ở pha phải tạo sản phẩm bằng tệp (thực thi/sửa)
-        readsBeforeWrite: policy?.expectWrites && policy.guardState ? policy.readsBeforeWrite ?? 0 : 0,
-        state: policy?.guardState,
-      });
-      // cắt đầu ra lệnh shell (kết quả công cụ bị gửi lại ở mọi lượt sau) — chỉ khi nhiệm vụ/cấu hình đặt (benchtest trước khi đổi mặc định)
-      if (policy?.bashMaxOutput && policy.bashMaxOutput > 0) env.BASH_MAX_OUTPUT_LENGTH = String(Math.floor(policy.bashMaxOutput));
-      // công cụ đã được CCoding cấp theo quyền dự án/pha → chạy không hỏi (chế độ -p không hỏi được); hook vẫn chặn trước
-      args.push('--allowedTools', req.tools.join(','));
-    } else {
-      args.push('--tools', '');
-    }
-    // Không nạp MCP/plugin/hook cấu hình cấp người dùng: mỗi lượt gọi bớt ~85k token ngữ cảnh (đo 28/10: 93k → 7,6k)
-    // và agent không chạm công cụ ngoài chính sách của CCoding. Đặt userSettings: true để nạp lại.
-    if (!this.cfg.userSettings) args.push('--strict-mcp-config', '--setting-sources', 'project,local');
-    args.push(...(this.cfg.extraArgs ?? []));
+    const { args, env } = claudeArgs(this.cfg, req, model);
 
     const prompt = combinedPrompt(req);
     const parser = new ClaudeStreamParser(hooks);

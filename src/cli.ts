@@ -14,6 +14,7 @@ import { createServer } from './server.js';
 import { Store } from './store.js';
 import { UsageLedger, type UsageDim, type UsageRow } from './usage.js';
 import { kpiReport, type CallRow } from './kpi.js';
+import { baselineMarkdown, computeBaseline, saveBaseline } from './baseline.js';
 import { createBench, loadState, parseSpec, reportMarkdown, runBench, runInput, schedule, summarize, writeReport, type BenchClient } from './bench.js';
 import { levelFilter, logFiles, pickLatestTask, recentTasks } from './logview.js';
 import { c, fmtDuration, fmtNum, fmtUsd, hexColor, table } from './util/format.js';
@@ -53,6 +54,7 @@ ${c.bold('Log & token')}
   logs verify                               Kiểm tra chuỗi băm (log có bị sửa không)
   usage [--by agent|department|task|project|model|runtime|day|phase] [--task id] [--dept id] [--watch] [--json]
   kpi [--task id,id] [--days 7] [--dept id] [--project id] [--by agent|model] [--json]   KPI v2 từng sub-agent (chất lượng, kết quả thật, trung thực, hiệu quả, tin cậy, tuân thủ) + việc cần sửa; --by model tách theo agent × model
+  baseline [--days 30] [--project id] [--bench] [--save] [--json]   Số đo nền của harness từ lịch sử (không gọi model): việc xong có kết quả máy đạt, tự khai, hồi quy, CTO, review không chạy lệnh, token theo pha, thực thi trên runtime không công cụ, cổng quyết định; --save ghi data/analysis/
 
 ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
   bench run <spec.json> [--dry-run]         Chạy cùng đề bài với từng biến thể tùy chọn, xen kẽ, lặp; chỉ chạy khi máy rảnh
@@ -543,6 +545,19 @@ function cmdKpi(args: string[]): void {
   if (done) console.log(c.gray(`\n✓ ${done} mục đã sửa được ẩn (đánh dấu trên tab KPI hoặc tự hết khi ${2} nhiệm vụ gần nhất của agent không còn lỗi).`));
 }
 
+function cmdBaseline(args: string[]): void {
+  const { values } = parseArgs({ args, options: { days: { type: 'string' }, project: { type: 'string' }, bench: { type: 'boolean' }, json: { type: 'boolean' }, save: { type: 'boolean' } } });
+  const logs = new LogStore(config.dataDir, { redactSecrets: true, redactPii: true, hashChain: true });
+  const store = new Store(config.dataDir, logs);
+  const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
+  const b = computeBaseline({ store, registry, config }, { days: values.days ? Number(values.days) : undefined, project: values.project, includeBench: values.bench });
+  if (values.save) {
+    const out = saveBaseline(config.dataDir, b);
+    console.error(c.gray(`Đã lưu ${out.md} và ${out.json}`));
+  }
+  console.log(values.json ? JSON.stringify(b, null, 2) : baselineMarkdown(b));
+}
+
 function cmdAgents(args: string[]): void {
   const { values } = parseArgs({ args, options: { dept: { type: 'string' } } });
   const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
@@ -947,6 +962,8 @@ async function main(): Promise<void> {
       return cmdUsage(rest);
     case 'kpi':
       return cmdKpi(rest);
+    case 'baseline':
+      return cmdBaseline(rest);
     case 'agents':
       return cmdAgents(rest);
     case 'projects':

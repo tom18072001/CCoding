@@ -8,10 +8,10 @@
 | Server | `src/server.ts` | REST + Server-Sent Events, phục vụ giao diện `public/`; chỉ nghe 127.0.0.1, chống CSRF/DNS-rebinding; `/api/tasks/CC-12/…` được đổi sang id thật |
 | Orchestrator | `src/orchestrator.ts` | Hàng đợi nhiệm vụ, định tuyến, vòng đời phòng ban, cổng duyệt kế hoạch, CTO nghiệm thu, khóa theo agent, ngân sách token, tạm dừng/tiếp tục, tách việc, hủy, cảnh báo |
 | Prompt | `src/prompts.ts` | Ghép hồ sơ vị trí (agent.md) + bối cảnh + yêu cầu từng pha |
-| Bộ đệm | `src/buffers.ts`, `buffers/*.md` | Chỉ dẫn thường trực của giám đốc theo phòng: chọn mục theo pha đặt đầu bối cảnh (tiền tố cache ổn định), kiểm tra máy chạy trên sản phẩm trước review — lỗi major buộc sửa; bản sửa trên máy ở `data/buffers/` — xem `docs/BUFFERS.md` |
+| Bộ đệm | `src/buffers.ts`, `buffers/*.md` | Chỉ dẫn thường trực của giám đốc theo phòng: chọn mục theo pha đặt đầu bối cảnh (tiền tố cache ổn định), kiểm tra máy (regex) chạy trên văn bản báo cáo bàn giao của hạng mục trước review — lỗi major buộc sửa; bản sửa trên máy ở `data/buffers/` — xem `docs/BUFFERS.md` |
 | Planner | `src/planner.ts` | Đọc JSON kế hoạch/review/định tuyến/nghiệm thu của LLM, sửa lỗi phổ biến, DAG phụ thuộc, lập lịch |
 | Registry | `src/registry.ts` | Nạp `agents/**/*.md`, `departments/*.md`, `buffers/*.md` (+ `data/buffers/`); vai trò `orchestrator`, `cto`, `lead`, `reviewer`, thành viên |
-| Runtimes | `src/runtimes/*` | `claude-cli`, `codex-cli`, `kimi-cli`, `anthropic-api`, `openai-api` (Bifrost, Ollama, 9router…), `mock`; chuỗi model dự phòng, hạn mức |
+| Runtimes | `src/runtimes/*` | Có công cụ: `claude-cli`, `codex-cli`, `kimi-cli`, `openai-api` (Bifrost, Ollama, 9router… — vòng công cụ của CCoding). Chỉ viết chữ: `anthropic-api`, `process`/`http` ngoài, `mock` — không nhận bước thực thi/sửa khi agent có công cụ. Chuỗi model dự phòng, hạn mức; cô lập MCP (`--strict-mcp-config` cho Claude Code, từ chối lượt khi Codex/Kimi sẽ tự nạp MCP) |
 | Công cụ agent | `src/tools/*` | Đọc/ghi/tìm tệp, chạy lệnh trong workspace (`workspace.ts`), chính sách lệnh (`shell-policy.ts`), hook PreToolUse cho Claude Code (`claude-guard.ts`), tra cứu web/OpenAlex (`web.ts`) |
 | Git | `src/git.ts`, `src/diff.ts`, `src/ship.ts` | Worktree + nhánh riêng mỗi nhiệm vụ/hạng mục; diff cho giao diện; "Sẵn sàng gộp" (kiểm, đẩy nhánh, fast-forward — không `--force`) |
 | Dòng thời gian | `src/timeline.ts` | Gantt của nhiệm vụ từ `calls.jsonl` + nhật ký (không gọi model) |
