@@ -69,25 +69,29 @@ test('logFiles: liệt kê log hệ thống, phòng ban, agent và nhiệm vụ'
   }
 });
 
-/** herdr giả: ghi lại lệnh, trả JSON như herdr thật cho workspace/tab/pane. */
+/** herdr giả: ghi lại lệnh, trả JSON như herdr thật cho workspace/tab/pane (kèm nhãn workspace và pane). */
 const FAKE_HERDR = `#!/usr/bin/env node
 const fs = require('node:fs');
 const file = process.env.FAKE_HERDR_STATE;
-const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { ws: 0, panes: {}, tabs: {}, calls: [] };
+const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { ws: 0, n: 0, panes: {}, tabs: {}, labels: {}, calls: [] };
 let a = process.argv.slice(2);
 if (a[0] === '--session') a = a.slice(2);
 st.calls.push(a);
 const out = (o) => process.stdout.write(JSON.stringify(o));
-const newPane = (w) => { const n = Object.keys(st.panes).filter((p) => p.startsWith(w + ':')).length + 1; const id = w + ':p' + n; st.panes[id] = true; return id; };
+const opt = (name) => a[a.indexOf(name) + 1];
+const newPane = (w, t) => { const id = w + ':p' + ++st.n; st.panes[id] = { pane_id: id, workspace_id: w, tab_id: t, label: null }; return id; };
 const k = a[0] + ' ' + a[1];
 let code = 0;
 if (a[0] === '--version') process.stdout.write('herdr 0.0-fake');
 else if (k === 'status server') process.stdout.write('status: running');
-else if (k === 'workspace create') { const w = 'w' + ++st.ws; st.tabs[w] = 1; out({ result: { workspace: { workspace_id: w }, tab: { tab_id: w + ':t1' }, root_pane: { pane_id: newPane(w) } } }); }
-else if (k === 'tab create') { const w = a[a.indexOf('--workspace') + 1]; const t = w + ':t' + ++st.tabs[w]; out({ result: { tab: { tab_id: t }, root_pane: { pane_id: newPane(w) } } }); }
-else if (k === 'pane split') out({ result: { pane: { pane_id: newPane(a[2].split(':')[0]) } } });
-else if (k === 'pane get') code = st.panes[a[2]] ? 0 : 1;
-else if (k === 'workspace close') { for (const p of Object.keys(st.panes)) if (p.startsWith(a[2] + ':')) delete st.panes[p]; }
+else if (k === 'workspace create') { const w = 'w' + ++st.ws; st.tabs[w] = 1; st.labels[w] = opt('--label'); out({ result: { workspace: { workspace_id: w }, tab: { tab_id: w + ':t1' }, root_pane: { pane_id: newPane(w, w + ':t1') } } }); }
+else if (k === 'workspace list') out({ result: { workspaces: Object.entries(st.labels).map(([workspace_id, label]) => ({ workspace_id, label })) } });
+else if (k === 'tab create') { const w = opt('--workspace'); const t = w + ':t' + ++st.tabs[w]; out({ result: { tab: { tab_id: t }, root_pane: { pane_id: newPane(w, t) } } }); }
+else if (k === 'pane split') { const p = st.panes[a[2]]; if (p) out({ result: { pane: { pane_id: newPane(p.workspace_id, p.tab_id) } } }); else code = 1; }
+else if (k === 'pane rename') { if (st.panes[a[2]]) st.panes[a[2]].label = a[3]; else code = 1; }
+else if (k === 'pane get') { if (st.panes[a[2]]) out({ result: { pane: st.panes[a[2]] } }); else code = 1; }
+else if (k === 'pane list') { const w = opt('--workspace'); if (st.labels[w] === undefined) code = 1; else out({ result: { panes: Object.values(st.panes).filter((p) => p.workspace_id === w) } }); }
+else if (k === 'workspace close') { delete st.labels[a[2]]; for (const p of Object.keys(st.panes)) if (p.startsWith(a[2] + ':')) delete st.panes[p]; }
 fs.writeFileSync(file, JSON.stringify(st));
 process.exit(code);
 `;
