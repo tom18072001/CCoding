@@ -6,8 +6,9 @@ import { scrubEnv } from '../tools/workspace.js';
 import { isGitReadCommand } from '../tools/shell-policy.js';
 import { estimateTokens } from '../util/tokens.js';
 import { combinedPrompt } from './common.js';
+import { classifyError, parseRetryAt } from './errors.js';
 import type { RuntimeConfig } from '../config.js';
-import type { RunHooks, RunRequest, RunResult, Runtime, RuntimeAvailability, ToolCallRecord } from '../types.js';
+import type { ErrorKind, RunHooks, RunRequest, RunResult, Runtime, RuntimeAvailability, ToolCallRecord } from '../types.js';
 
 /** Tên công cụ Claude Code → tên công cụ CCoding (KPI nhận "đã chạy test" qua run_command, đọc/ghi qua read_file/edit_file…). */
 const CLAUDE_TOOL_NAMES: Record<string, string> = {
@@ -192,6 +193,27 @@ export class ClaudeStreamParser {
   }
 }
 
+/** Model claude-cli ghi cho câu trả lời do chính CLI sinh (thông báo hạn mức, chưa đăng nhập) — không phải model thật chạy. */
+export const SYNTHETIC_MODEL = '<synthetic>';
+
+/**
+ * claude -p chạm hạn mức gói ("You've hit your 5-hour limit · resets 5:10pm (Asia/Bangkok)"), bị giới hạn tốc độ hay chưa đăng nhập
+ * thì không thoát lỗi mà trả một câu "trả lời" do CLI tự sinh (model `<synthetic>`, result `is_error`). Nhận ra câu đó để trả lỗi có
+ * phân loại và giờ mở lại — bộ điều phối mới chuyển tài nguyên hoặc tạm dừng tới giờ mở lại — thay vì coi nó là đầu ra của agent
+ * (01/01/2027: cả nhiệm vụ thật lẫn 5 lượt bench hỏng dồn dập vì câu này bị nhận như một câu trả lời).
+ */
+export function cliLimitError(
+  p: Pick<ClaudeStreamParser, 'isError' | 'errorText' | 'model' | 'text' | 'resultText'>,
+  now = Date.now(),
+): { message: string; kind: ErrorKind; retryAt?: number } | undefined {
+  const synthetic = !!p.model && p.model.split('+').every((m) => m === SYNTHETIC_MODEL);
+  const msg = (p.isError ? p.errorText : synthetic ? (p.resultText ?? p.text) : '').trim();
+  if (!msg || msg.length >= 400 || /##\s/.test(msg)) return undefined;
+  const kind = classifyError(undefined, msg);
+  if (kind !== 'quota' && kind !== 'rate' && kind !== 'auth') return undefined;
+  return { message: msg, kind, retryAt: parseRetryAt(undefined, msg, now) };
+}
+
 export class ClaudeCliRuntime implements Runtime {
   id = 'claude-cli';
   label = 'Claude Code CLI';
@@ -230,12 +252,15 @@ export class ClaudeCliRuntime implements Runtime {
       onLine: (l) => parser.feed(l),
     });
     if (req.toolPolicy?.guardState) fs.rmSync(req.toolPolicy.guardState, { force: true });
-    const text = (parser.resultText ?? parser.text).trim();
+    const limit = proc.timedOut || proc.aborted ? undefined : cliLimitError(parser);
+    // câu hạn mức/đăng nhập do CLI sinh không phải đầu ra — để trống cho bộ điều phối coi là lỗi (chuyển tài nguyên / tạm dừng)
+    const text = limit ? '' : (parser.resultText ?? parser.text).trim();
     const u = parser.finalUsage();
-    const estimated = !u.input_tokens && !u.output_tokens;
+    const estimated = !limit && !u.input_tokens && !u.output_tokens;
     let error: string | undefined;
     if (proc.timedOut) error = `Hết thời gian (${Math.round(req.timeoutMs / 1000)}s)`;
     else if (proc.aborted) error = 'Đã hủy';
+    else if (limit) error = limit.message;
     else if (parser.isError) error = parser.errorText;
     else if (proc.code !== 0 && !text) error = `claude thoát mã ${proc.code}: ${proc.stderr.slice(-400)}`;
     return {
@@ -248,10 +273,11 @@ export class ClaudeCliRuntime implements Runtime {
         costUsd: parser.costUsd,
       },
       estimated,
-      model: parser.model || model,
+      model: limit || !parser.model ? model : parser.model,
       runtime: this.id,
       durationMs: Date.now() - started,
       error,
+      ...(limit ? { errorKind: limit.kind, retryAt: limit.retryAt } : {}),
       toolCalls: parser.toolCalls.length ? parser.toolCalls : undefined,
     };
   }

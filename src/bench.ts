@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { git } from './git.js';
 import type { CallRow } from './kpi.js';
+import { SYNTHETIC_MODEL } from './runtimes/claude-cli.js';
 import { classifyError, parseRetryAt } from './runtimes/errors.js';
 import { shellReadsOnly, shellWrites } from './tools/shell-policy.js';
 import type { NewTaskInput, Task, TaskMode, TaskOptions, TaskStatus } from './types.js';
@@ -136,8 +137,19 @@ export interface BenchClient {
   submit(input: NewTaskInput): Promise<Task>;
   cancel(id: string): Promise<void>;
   calls(taskId: string): CallRow[];
+  /** Log của nhiệm vụ (`data/runs/<id>/events.jsonl`) — để thấy lượt gọi lỗi hạn mức mà sổ token không ghi (không có usage). */
+  events?(taskId: string): BenchEvent[];
   /** Chạy lệnh nghiệm thu (mặc định: shell cục bộ trong worktree). */
   runCommand?(cwd: string, command: string, timeoutMs: number): { code: number | null; ms: number; tail: string };
+}
+
+/** Một dòng log nhiệm vụ mà bench cần đọc (`runtime.error` kèm `data.kind`, `data.until`). */
+export interface BenchEvent {
+  ts: string;
+  kind: string;
+  msg?: string;
+  phase?: string;
+  data?: { kind?: string; until?: string };
 }
 
 export interface BenchDeps {
@@ -340,9 +352,6 @@ export function runMetrics(task: Task, calls: CallRow[], accept?: BenchRun['acce
   };
 }
 
-/** Model claude-cli ghi cho câu trả lời do chính CLI sinh (thông báo lỗi, hạn mức) — không phải model thật chạy. */
-export const SYNTHETIC_MODEL = '<synthetic>';
-
 /**
  * Lượt gọi chạm hạn mức gói/nhà cung cấp — vd. claude-cli trả `model: '<synthetic>'`, lỗi "You've hit your 5-hour limit · resets
  * 5:10pm (Asia/Bangkok)", 0 công cụ. Phân loại bằng cùng luật với bộ điều phối (`classifyError` → quota).
@@ -351,56 +360,50 @@ export function quotaCalls(calls: CallRow[]): CallRow[] {
   return calls.filter((c) => !!c.error && (c.errorKind === 'quota' || classifyError(undefined, c.error) === 'quota'));
 }
 
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-
-/** Độ lệch (ms) giờ treo tường của múi giờ `tz` so với UTC tại thời điểm `at`; múi giờ lạ → undefined. */
-function tzOffset(tz: string | undefined, at: number): number | undefined {
-  try {
-    const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
-    const p = Object.fromEntries(f.formatToParts(new Date(at)).map((x) => [x.type, Number(x.value)]));
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - Math.floor(at / 1000) * 1000;
-  } catch {
-    return undefined;
-  }
+/** Một lần chạm hạn mức của lượt: lúc nào, ở pha nào, thông báo gì, mở lại lúc nào (nếu bộ điều phối đã đọc được). */
+export interface QuotaHit {
+  ts: string;
+  phase?: string;
+  msg: string;
+  until?: number;
 }
 
 /**
- * Giờ hạn mức mở lại, đọc từ thông báo lỗi: "resets 5:10pm (Asia/Bangkok)", "resets Jan 3, 5pm (Asia/Bangkok)" (giờ treo tường
- * theo múi giờ trong ngoặc; không có thì múi giờ máy), hoặc các dạng `parseRetryAt` hiểu (epoch, ISO, "in 5 minutes").
- * Không đọc được, hoặc kết quả vô lý (đã qua, xa hơn 8 ngày) → undefined.
+ * Mọi dấu hiệu chạm hạn mức của một nhiệm vụ: lượt gọi trong sổ token (bản cũ: câu hạn mức bị ghi như đầu ra), log `runtime.error`
+ * loại quota (claude-cli nay báo lỗi có phân loại → bộ điều phối chuyển tài nguyên, sổ token không ghi lượt hỏng không có usage),
+ * và nhiệm vụ bị tạm dừng vì hết tài nguyên (`pause.reason === 'quota'`, mở lại lúc `resumeAt`).
+ */
+export function quotaHits(calls: CallRow[], events: BenchEvent[] = [], pause?: Task['pause']): QuotaHit[] {
+  const hits: QuotaHit[] = quotaCalls(calls).map((c) => ({ ts: c.ts, phase: c.phase, msg: c.error ?? '' }));
+  for (const e of events) {
+    if (e.kind !== 'runtime.error' || e.data?.kind !== 'quota') continue;
+    const until = e.data.until ? Date.parse(e.data.until) : NaN;
+    hits.push({ ts: e.ts, phase: e.phase, msg: e.msg ?? '', ...(Number.isFinite(until) ? { until } : {}) });
+  }
+  if (pause?.reason === 'quota') {
+    const until = pause.resumeAt ? Date.parse(pause.resumeAt) : NaN;
+    hits.push({ ts: pause.at, msg: pause.detail, ...(Number.isFinite(until) ? { until } : {}) });
+  }
+  return hits.sort((a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0));
+}
+
+/**
+ * Lượt gọi chạy trên runtime khác runtime lượt bench yêu cầu (`options.runtime`) — bộ điều phối chuyển tài nguyên khi runtime chính
+ * hết hạn mức/lỗi mạng. Số đo của lượt đó lẫn model khác nên không dùng để so biến thể.
+ */
+export function runtimeDrift(input: Pick<NewTaskInput, 'options'>, calls: CallRow[]): CallRow[] {
+  const want = input.options?.runtime;
+  if (!want) return [];
+  return calls.filter((c) => !!c.runtime && c.runtime !== want && c.runtime !== 'n/a' && c.runtime !== 'mock');
+}
+
+/**
+ * Giờ hạn mức mở lại, đọc từ thông báo lỗi bằng `parseRetryAt` (epoch, ISO, "in 5 minutes", "resets 5:10pm (Asia/Bangkok)",
+ * "resets Jan 3, 5pm (Asia/Bangkok)"). Không đọc được, hoặc kết quả vô lý (đã qua, xa hơn 8 ngày) → undefined.
  */
 export function quotaResetAt(text: string, now: number): number | undefined {
-  const sane = (t: number | undefined) => (t !== undefined && Number.isFinite(t) && t > now - 60_000 && t < now + 8 * 86_400_000 ? t : undefined);
-  const direct = sane(parseRetryAt(undefined, text, now));
-  if (direct !== undefined) return direct;
-  const m = /\bresets?\s+(?:at\s+)?(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?(?!\d)\s*(?:\(([\w+\-/]+)\))?/i.exec(text);
-  if (!m || (!m[4] && !m[5])) return undefined;
-  let hour = Number(m[3]);
-  const minute = Number(m[4] ?? 0);
-  const ampm = m[5]?.toLowerCase().replace(/\./g, '');
-  if (hour > 23 || minute > 59 || (ampm && (hour < 1 || hour > 12))) return undefined;
-  if (ampm === 'pm' && hour < 12) hour += 12;
-  if (ampm === 'am' && hour === 12) hour = 0;
-  const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
-  if (m[1] && month < 0) return undefined;
-  const tz = m[6];
-  const off = tzOffset(tz, now) ?? tzOffset(undefined, now);
-  if (off === undefined) return undefined;
-  const wall = new Date(now + off); // giờ treo tường "bây giờ" ở múi giờ đó, đọc bằng getUTC*
-  const year = wall.getUTCFullYear();
-  const at = (y: number, mo: number, d: number) => {
-    const guess = Date.UTC(y, mo, d, hour, minute) - off;
-    return Date.UTC(y, mo, d, hour, minute) - (tzOffset(tz, guess) ?? off); // chỉnh lại nếu qua mốc đổi giờ
-  };
-  let t: number;
-  if (month >= 0) {
-    t = at(year, month, Number(m[2]));
-    if (t < now - 86_400_000) t = at(year + 1, month, Number(m[2]));
-  } else {
-    t = at(year, wall.getUTCMonth(), wall.getUTCDate());
-    if (t <= now) t = at(year, wall.getUTCMonth(), wall.getUTCDate() + 1);
-  }
-  return sane(t);
+  const t = parseRetryAt(undefined, text, now);
+  return t !== undefined && Number.isFinite(t) && t > now - 60_000 && t < now + 8 * 86_400_000 ? t : undefined;
 }
 
 function defaultRunCommand(cwd: string, command: string, timeoutMs: number): { code: number | null; ms: number; tail: string } {
@@ -640,6 +643,7 @@ export async function runBench(dir: string, client: BenchClient, deps: BenchDeps
     // ── theo dõi tới khi nhiệm vụ kết thúc
     const t0 = run.submittedAt ? Date.parse(run.submittedAt) : deps.now();
     let task: Task | undefined;
+    let pausedQuota: Task['pause'];
     for (;;) {
       if (deps.signal?.aborted) break;
       task = run.taskId ? await client.get(run.taskId) : undefined;
@@ -649,6 +653,13 @@ export async function runBench(dir: string, client: BenchClient, deps: BenchDeps
         break;
       }
       if (FINISHED.includes(task.status)) break;
+      if (task.status === 'paused' && task.pause?.reason === 'quota') {
+        // hết tài nguyên (hạn mức) — nhiệm vụ tự tiếp tục sau nhiều giờ; số đo lượt đó không so được → hủy, chạy lại sau giờ mở lại
+        pausedQuota = task.pause;
+        await client.cancel(task.id).catch(() => undefined);
+        task = (await client.get(task.id)) ?? task;
+        break;
+      }
       if (task.status === 'paused') run.paused = true;
       const others = busyTasks(await client.list(), own).map((x) => x.id);
       for (const id of others) if (!run.overlap.includes(id)) run.overlap.push(id);
@@ -667,19 +678,20 @@ export async function runBench(dir: string, client: BenchClient, deps: BenchDeps
     }
     if (task) {
       const calls = client.calls(task.id);
-      const limited = quotaCalls(calls);
-      if (limited.length) {
-        // ── chạm hạn mức: lượt sau chờ tới giờ mở lại; nhiệm vụ chưa xong = hỏng vì hạ tầng → chạy lại lượt này
+      const limited = quotaHits(calls, client.events?.(task.id) ?? [], pausedQuota);
+      const drift = runtimeDrift(runInput(spec, run), calls);
+      if (limited.length || drift.length) {
+        // ── chạm hạn mức: lượt sau chờ tới giờ mở lại; nhiệm vụ chưa xong, hoặc đã chuyển sang runtime khác = hỏng vì hạ tầng → chạy lại lượt này
         const last = limited[limited.length - 1];
-        const msg = last.error ?? '';
+        const msg = last?.msg ?? `chuyển runtime: ${[...new Set(drift.map((c) => `${c.runtime}/${c.model}`))].join(', ')}`;
         // giờ trong thông báo tính theo lúc lượt gọi bị chặn (không phải lúc bench đọc) — "resets 5:10pm" đã qua thì không chờ tới mai
-        const hitAt = Date.parse(last.ts);
-        const reset = quotaResetAt(msg, Number.isFinite(hitAt) ? hitAt : deps.now());
-        const until = reset !== undefined ? reset + quota.marginMin * 60_000 : deps.now() + quota.waitMin * 60_000;
+        const hitAt = last ? Date.parse(last.ts) : NaN;
+        const reset = last ? (last.until ?? quotaResetAt(msg, Number.isFinite(hitAt) ? hitAt : deps.now())) : undefined;
+        const until = reset !== undefined ? reset + quota.marginMin * 60_000 : last ? deps.now() + quota.waitMin * 60_000 : deps.now();
         st.quotaUntil = new Date(Math.max(until, st.quotaUntil ? Date.parse(st.quotaUntil) || 0 : 0)).toISOString();
-        if (task.status !== 'done') {
+        if (task.status !== 'done' || drift.length) {
           quotaStreak++;
-          const retry = { taskId: task.id, reason: `hạn mức: ${msg.slice(0, 200)}`, at: new Date(deps.now()).toISOString(), weighted: runMetrics(task, calls).tokens.weighted } as NonNullable<BenchRun['retries']>[number];
+          const retry = { taskId: task.id, reason: last ? `hạn mức: ${msg.slice(0, 200)}` : msg.slice(0, 200), at: new Date(deps.now()).toISOString(), weighted: runMetrics(task, calls).tokens.weighted } as NonNullable<BenchRun['retries']>[number];
           if (spec.isolate !== false && task.branch) {
             retry.archived = archiveRun(dir, { key: `${run.key}-hanmuc${(run.retries?.length ?? 0) + 1}` }, task);
             if (retry.archived.note) deps.log(`⚠ ${run.key}: ${retry.archived.note}`);
@@ -693,7 +705,10 @@ export async function runBench(dir: string, client: BenchClient, deps: BenchDeps
             return st;
           }
           save(dir, st);
-          deps.log(`↻ ${run.key}: ${retry.taskId} hỏng vì chạm hạn mức ("${msg.slice(0, 120)}") — ${reset !== undefined ? `mở lại lúc ${stamp(reset)}` : `không đọc được giờ mở lại, chờ ${quota.waitMin} phút`}; chạy lại lượt này (lần ${quotaStreak}/${quota.maxRetries})`);
+          const why = last
+            ? `hỏng vì chạm hạn mức ("${msg.slice(0, 120)}") — ${reset !== undefined ? `mở lại lúc ${stamp(reset)}` : `không đọc được giờ mở lại, chờ ${quota.waitMin} phút`}`
+            : `lẫn runtime khác runtime yêu cầu (${msg.slice(0, 120)})`;
+          deps.log(`↻ ${run.key}: ${retry.taskId} ${why}; chạy lại lượt này (lần ${quotaStreak}/${quota.maxRetries})`);
           i--; // chạy lại đúng lượt này (chờ hạn mức ở đầu vòng)
           continue;
         }

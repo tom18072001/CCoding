@@ -20,7 +20,7 @@ import { Store } from './store.js';
 import { UsageLedger, type UsageDim, type UsageRow } from './usage.js';
 import { kpiReport, type CallRow } from './kpi.js';
 import { baselineMarkdown, computeBaseline, saveBaseline } from './baseline.js';
-import { createBench, loadState, parseSpec, reportMarkdown, runBench, runInput, schedule, summarize, writeReport, type BenchClient } from './bench.js';
+import { createBench, loadState, parseSpec, reportMarkdown, runBench, runInput, schedule, summarize, writeReport, type BenchClient, type BenchEvent } from './bench.js';
 import { levelFilter, logFiles, pickLatestTask, recentTasks } from './logview.js';
 import { c, fmtDuration, fmtNum, fmtUsd, hexColor, table } from './util/format.js';
 import { readJsonFile, readJsonl, writeJsonAtomic } from './util/fsx.js';
@@ -815,6 +815,7 @@ function benchClient(): BenchClient {
       await api(`/api/tasks/${id}/cancel`, { method: 'POST', body: '{}' });
     },
     calls: (id) => readJsonl<CallRow>(path.join(config.dataDir, 'runs', id, 'calls.jsonl')),
+    events: (id) => readJsonl<BenchEvent>(path.join(config.dataDir, 'runs', id, 'events.jsonl')).filter((e) => e.kind === 'runtime.error'),
   };
 }
 

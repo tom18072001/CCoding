@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { archiveRun, createBench, infraFailure, loadState, outsideLinks, parseSpec, quotaResetAt, reportMarkdown, runBench, summarize, type BenchClient, type BenchRun, type BenchState, type RunMetrics } from '../src/bench.js';
+import { archiveRun, createBench, infraFailure, loadState, outsideLinks, parseSpec, quotaResetAt, reportMarkdown, runBench, runtimeDrift, summarize, type BenchClient, type BenchEvent, type BenchRun, type BenchState, type RunMetrics } from '../src/bench.js';
 import { git } from '../src/git.js';
 import type { CallRow } from '../src/kpi.js';
 import type { Task, TaskStatus } from '../src/types.js';
@@ -30,26 +30,34 @@ function task(id: string, status: TaskStatus): Task {
 }
 
 /** Server giả: mỗi lần giao tạo T<n> đã kết thúc ngay với trạng thái/lượt gọi theo `plan(n, lúc giao)`. */
-function fakeServer(plan: (n: number, at: number) => { status: TaskStatus; calls: CallRow[] }) {
+function fakeServer(plan: (n: number, at: number) => { status: TaskStatus; calls: CallRow[]; events?: BenchEvent[]; pause?: Task['pause'] }) {
   let clock = T0;
-  const tasks = new Map<string, { t: Task; calls: CallRow[] }>();
+  const tasks = new Map<string, { t: Task; calls: CallRow[]; events: BenchEvent[] }>();
   const submits: Array<{ id: string; at: number; title: string }> = [];
+  const cancelled: string[] = [];
   const client: BenchClient = {
     list: async () => [],
     get: async (id) => tasks.get(id)?.t,
     submit: async (input) => {
       const id = `T${submits.length + 1}`;
       const p = plan(submits.length + 1, clock);
-      tasks.set(id, { t: task(id, p.status), calls: p.calls });
+      const t = task(id, p.status);
+      if (p.pause) t.pause = p.pause;
+      tasks.set(id, { t, calls: p.calls, events: p.events ?? [] });
       submits.push({ id, at: clock, title: input.title ?? '' });
       return tasks.get(id)!.t;
     },
-    cancel: async () => undefined,
+    cancel: async (id) => {
+      cancelled.push(id);
+      const x = tasks.get(id);
+      if (x) x.t = { ...x.t, status: 'cancelled' };
+    },
     calls: (id) => tasks.get(id)?.calls ?? [],
+    events: (id) => tasks.get(id)?.events ?? [],
   };
   const logs: string[] = [];
   const deps = { sleep: async (ms: number) => void (clock += ms), now: () => clock, log: (m: string) => logs.push(m) };
-  return { client, deps, submits, logs, now: () => clock };
+  return { client, deps, submits, logs, cancelled, now: () => clock };
 }
 
 function benchDir(extra: Record<string, unknown> = {}) {
@@ -129,6 +137,41 @@ test('bench chạm hạn mức liên tục: quá trần thử lại thì dừng 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('bench sau khi claude-cli báo lỗi hạn mức có phân loại: bộ điều phối chuyển runtime (log runtime.error quota) hoặc tạm dừng nhiệm vụ (pause quota) — bench nhận ra qua log/pause, hủy nhiệm vụ tạm dừng, chạy lại lượt sau giờ mở lại; lẫn runtime khác cũng chạy lại', async () => {
+  const { root, dir } = benchDir({ options: { runtime: 'claude-cli' } });
+  try {
+    const ev = (at: number, until: string): BenchEvent => ({ ts: new Date(at).toISOString(), kind: 'runtime.error', phase: 'execute', msg: `Backend · claude-cli/sonnet: [quota] ${LIMIT}`, data: { kind: 'quota', until } });
+    const s = fakeServer((n, at) => {
+      // B#1 lần 1: claude-cli hết hạn mức → bộ điều phối chuyển sang nvidia, nhiệm vụ "xong" nhưng trên model khác
+      if (n === 1) return { status: 'done', calls: [call({ ts: new Date(at).toISOString(), runtime: 'nvidia', model: 'qwen' })], events: [ev(at, '2027-01-01T10:10:00.000Z')] };
+      // B#1 lần 2: không còn tài nguyên → nhiệm vụ tạm dừng chờ tới 18:00 Bangkok
+      if (n === 2) return { status: 'paused', calls: [], pause: { reason: 'quota', detail: 'Tất cả tài nguyên đã thử đều lỗi/hết hạn mức', at: new Date(at).toISOString(), resumeAt: '2027-01-01T11:00:00.000Z' } };
+      // C#1 lần 1: không chạm hạn mức nhưng một lượt gọi chạy trên runtime khác (lỗi mạng → chuyển tài nguyên)
+      if (n === 4) return { status: 'done', calls: [call({ ts: new Date(at).toISOString() }), call({ ts: new Date(at).toISOString(), runtime: 'cerebras', model: 'x', phase: 'review' })] };
+      return { status: 'done', calls: [call({ ts: new Date(at).toISOString() }), call({ ts: new Date(at).toISOString(), runtime: 'n/a', error: 'x' })] };
+    });
+    const st = await runBench(dir, s.client, s.deps);
+    assert.equal(st.status, 'done', s.logs.join('\n'));
+    assert.deepEqual(st.runs.map((r) => [r.key, r.status, r.taskId]), [['B#1', 'done', 'T3'], ['C#1', 'done', 'T5']]);
+    assert.deepEqual(st.runs[0].retries?.map((r) => r.taskId), ['T1', 'T2']);
+    assert.deepEqual(s.cancelled, ['T2'], 'nhiệm vụ tạm dừng vì hạn mức bị hủy, không chờ nhiều giờ');
+    assert.ok(s.submits[1].at >= Date.parse('2027-01-01T10:12:00Z'), `lần 2 giao lúc ${new Date(s.submits[1].at).toISOString()} — chờ tới giờ mở lại trong log (+2 phút)`);
+    assert.ok(s.submits[2].at >= Date.parse('2027-01-01T11:02:00Z'), `lần 3 giao lúc ${new Date(s.submits[2].at).toISOString()} — chờ tới resumeAt của nhiệm vụ tạm dừng`);
+    assert.deepEqual(st.runs[1].retries?.map((r) => r.taskId), ['T4']);
+    assert.match(st.runs[1].retries![0].reason, /chuyển runtime: cerebras\/x/);
+    assert.ok(s.submits[4].at - s.submits[3].at < 5 * 60_000, 'lẫn runtime mà không chạm hạn mức thì chạy lại ngay, không chờ waitMin');
+    assert.ok(s.logs.some((l) => /↻ C#1: T4 lẫn runtime khác runtime yêu cầu/.test(l)), s.logs.join('\n'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('runtimeDrift: chỉ khi lượt bench yêu cầu runtime; bỏ qua lượt hỏng không có runtime (n/a) và mock', () => {
+  const calls = [call({}), call({ runtime: 'n/a' }), call({ runtime: 'mock' }), call({ runtime: 'nvidia' })];
+  assert.deepEqual(runtimeDrift({ options: { runtime: 'claude-cli' } }, calls).map((c) => c.runtime), ['nvidia']);
+  assert.deepEqual(runtimeDrift({ options: {} }, calls), []);
 });
 
 function gitRepo(root: string) {
