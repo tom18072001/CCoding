@@ -12,6 +12,36 @@ checks:
     fixtures:
       fail: ["# Báo cáo\nNội dung chi tiết…"]
       pass: ["## Tóm tắt\nKết luận trước."]
+  # Định nghĩa xong — máy kiểm báo cáo tổng hợp lúc nghiệm thu (on: final) và tự ghi tiêu chí này thay CTO
+  - id: final-tom-tat
+    on: final
+    label: mục Tóm tắt
+    require: '^#{2,3}\s+Tóm tắt'
+    severity: major
+    message: báo cáo tổng hợp thiếu mục "## Tóm tắt"
+    fixtures:
+      fail: ["# Gói 3d\n## Kết quả theo hạng mục\n| S1 | Bỏ nhánh role cũ | backend-dev | Đạt | npm test |"]
+      pass: ["# Gói 3d\n## Tóm tắt\nĐã bỏ nhánh role cũ; npm test xanh."]
+  - id: final-viec-mo-rui-ro
+    on: final
+    label: mục việc còn mở / rủi ro
+    require: '^#{2,3}\s+[^\n]*(?:việc còn mở|rủi ro|giới hạn|hạn chế)'
+    flags: i
+    severity: major
+    message: báo cáo tổng hợp thiếu mục việc còn mở / rủi ro (hoặc giới hạn)
+    fixtures:
+      fail: ["## Tóm tắt\nXong.\n## Quyết định\n- Giữ số truy vấn lô.\n## Bước tiếp theo\n- Tách gói 3e."]
+      pass: ["## Tóm tắt\nXong.\n## Việc còn mở & rủi ro\n- Chưa kiểm trên cơ sở dữ liệu thật.", "## Tóm tắt\nKết luận trước.\n## Phương pháp & giới hạn\n- Chỉ tìm trên OpenAlex."]
+  - id: final-buoc-tiep
+    on: final
+    label: mục bước tiếp theo
+    require: '^#{2,3}\s+[^\n]*(?:bước tiếp theo|việc tiếp theo|đề xuất tiếp)'
+    flags: i
+    severity: major
+    message: báo cáo tổng hợp thiếu mục bước tiếp theo đề xuất
+    fixtures:
+      fail: ["## Tóm tắt\nXong.\n## Việc còn mở & rủi ro\n- Chưa kiểm trên cơ sở dữ liệu thật."]
+      pass: ["## Tóm tắt\nXong.\n## Bước tiếp theo\n- Tách gói 3e thành nhiệm vụ riêng."]
 ---
 
 <!--

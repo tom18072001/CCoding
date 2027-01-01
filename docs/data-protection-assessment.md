@@ -550,3 +550,16 @@ Không thêm luồng ra ngoài, không đổi thời hạn lưu. **Kết luận:
 Không đổi thời hạn lưu. Chuyển xuyên biên giới: nội dung nhiệm vụ Công khai/Nội bộ đã được phép tới runtime ngoài (Claude Code) theo đánh giá trước; đường MCP không mở rộng nhãn nào.
 
 **Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: mục [Bắt buộc] ở trên.
+
+## Bổ sung 01/01/2027 — sửa lỗi sau benchtest: hạn mức trong bench, lưu nhánh rỗng, kết luận bench, nghiệm thu bằng máy
+
+**Thay đổi:** (1) bench nhận ra lượt hỏng vì chạm hạn mức của runtime, chờ tới giờ mở lại rồi chạy lại lượt đó; (2) `archiveRun` không tạo bundle cho nhánh không có commit, tháo junction trỏ ra ngoài trước khi gỡ worktree; (3) kết luận bench bỏ lượt hỏng vì hạ tầng, lấy lệnh nghiệm thu làm thước đo chính; (4) kiểm tra bộ đệm `on: final` chạy trên báo cáo tổng hợp lúc nghiệm thu, "thử đỏ" chỉ có lời khai không tính "cần xem" khi lệnh kiểm tra của dự án đều đạt. Chi tiết: [BENCH.md](BENCH.md), [BUFFERS.md](BUFFERS.md).
+
+| Tập dữ liệu / luồng | Đánh giá & biện pháp |
+|---|---|
+| `data/bench/<id>/state.json` (`quotaUntil`, `retries`, `metrics.quota`) | Thêm giờ mở lại hạn mức, mã nhiệm vụ của lần giao hỏng, số lượt gọi chạm hạn mức và tên pha. Không chép đề bài hay lời của model; thông báo lỗi hạn mức của runtime chỉ nằm trong `calls.jsonl` như trước. Trong `data/` (bị `.gitignore`), không đổi thời hạn lưu |
+| Bundle/patch của lần giao hỏng (`<lượt>-hanmuc<n>`) | Cùng loại dữ liệu và chỗ lưu với bundle đã có của bench (mã agent viết trên repo bench). Đề bài bench vẫn phải là dữ liệu tổng hợp/công khai hoặc bản sao đã làm sạch (điều kiện của G0) |
+| Tháo junction trước khi gỡ worktree | Chỉ xóa **liên kết**, không xóa đích; tháo không được thì giữ worktree. Chặn mất dữ liệu ngoài worktree (`node_modules` dùng chung) do `git worktree remove --force` trên Windows — RES (toàn vẹn dữ liệu) |
+| Log `accept.machine` (mới) và mục "CCoding kiểm bằng máy" trong `ACCEPTANCE.md` | Ghi qua `LogStore` (che bí mật/PII, chuỗi băm). Log chỉ có kết quả Đạt/Không, số đếm tiêu chí; `ACCEPTANCE.md` thêm tên mục báo cáo đã có/thiếu và đường dẫn tệp báo cáo. Kiểm tra `on: final` chạy cục bộ trên `<phòng>-FINAL.md`, không gọi model, không gửi ra ngoài |
+
+Không thêm luồng ra ngoài, không đổi thời hạn lưu, không thêm loại DLCN. Luật vẫn bằng mã: máy chỉ thay tiêu chí hình thức ("Định nghĩa xong") và không tính lời khai thủ tục là "cần xem"; tiêu chí nghiệp vụ "Chưa kiểm được" hay "Không" vẫn cần người xem. **Kết luận: ĐẠT.**

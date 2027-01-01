@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { git } from './git.js';
 import type { CallRow } from './kpi.js';
+import { classifyError, parseRetryAt } from './runtimes/errors.js';
 import { shellReadsOnly, shellWrites } from './tools/shell-policy.js';
 import type { NewTaskInput, Task, TaskMode, TaskOptions, TaskStatus } from './types.js';
 import { readJsonFile, writeJsonAtomic, writeText } from './util/fsx.js';
@@ -53,6 +54,12 @@ export interface BenchSpec {
    * repo dự án — lượt sau không thấy lời giải của lượt trước qua `git log --all`/`git branch`.
    */
   isolate?: boolean;
+  /**
+   * Lượt chạm hạn mức gói (vd. claude-cli "You've hit your 5-hour limit · resets 5:10pm (Asia/Bangkok)"): nhiệm vụ chưa xong thì
+   * đưa lượt về chờ, đợi tới giờ mở lại (đọc từ thông báo, cộng `marginMin`; không đọc được thì chờ `waitMin` phút) rồi chạy lại.
+   * Quá `maxRetries` lần liên tiếp thì dừng (chạy tiếp bằng resume).
+   */
+  quota?: { waitMin?: number; marginMin?: number; maxRetries?: number };
 }
 
 export type BenchRunStatus = 'pending' | 'running' | 'done' | 'failed';
@@ -82,6 +89,8 @@ export interface RunMetrics {
     acceptTotal?: number;
   };
   models: string[];
+  /** Lượt gọi chạm hạn mức của gói/nhà cung cấp và pha của chúng (lỗi hạ tầng, không phải chất lượng). */
+  quota?: { calls: number; phases: string[] };
 }
 
 export interface BenchRun {
@@ -99,8 +108,13 @@ export interface BenchRun {
   note?: string;
   accept?: Array<{ command: string; code: number | null; ms: number; tail: string }>;
   metrics?: RunMetrics;
-  /** Kết quả lượt đã lưu ra thư mục bench (khi cách ly): tệp bundle/patch tương đối thư mục bench, ghi chú nếu gỡ chưa hết. */
-  archived?: { bundle?: string; patch?: string; note?: string };
+  /**
+   * Kết quả lượt đã lưu ra thư mục bench (khi cách ly): tệp bundle/patch tương đối thư mục bench, `empty` khi nhánh không có commit
+   * nào (không có gì để lưu), ghi chú nếu gỡ chưa hết.
+   */
+  archived?: { bundle?: string; patch?: string; empty?: boolean; note?: string };
+  /** Các lần giao trước của lượt này bị bỏ vì lỗi hạ tầng (hạn mức) rồi chạy lại. */
+  retries?: Array<{ taskId: string; reason: string; at: string; weighted?: number; archived?: BenchRun['archived'] }>;
 }
 
 export interface BenchState {
@@ -112,6 +126,8 @@ export interface BenchState {
   updatedAt: string;
   status: 'pending' | 'running' | 'waiting' | 'stopped' | 'done';
   runs: BenchRun[];
+  /** Chạm hạn mức: không giao lượt mới trước thời điểm này (giữ qua resume). */
+  quotaUntil?: string;
 }
 
 export interface BenchClient {
@@ -180,6 +196,7 @@ export function parseSpec(raw: unknown): BenchSpec {
   const repeats = Math.min(10, Math.max(1, Math.floor(Number(r.repeats ?? 2)) || 2));
   const accept = Array.isArray(r.accept) ? r.accept.map(String).filter((c) => c.trim()).slice(0, 10) : undefined;
   const idle = (r.idle ?? {}) as Record<string, unknown>;
+  const quota = (r.quota ?? {}) as Record<string, unknown>;
   const num = (v: unknown, d: number, lo: number, hi: number) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : d);
   return {
     name,
@@ -197,8 +214,11 @@ export function parseSpec(raw: unknown): BenchSpec {
     runTimeoutMin: num(r.runTimeoutMin, 60, 1, 600),
     gapSec: num(r.gapSec, 0, 0, 3600),
     isolate: r.isolate !== false,
+    quota: { ...QUOTA_DEFAULTS, waitMin: num(quota.waitMin, QUOTA_DEFAULTS.waitMin, 1, 1440), marginMin: num(quota.marginMin, QUOTA_DEFAULTS.marginMin, 0, 120), maxRetries: num(quota.maxRetries, QUOTA_DEFAULTS.maxRetries, 0, 20) },
   };
 }
+
+const QUOTA_DEFAULTS = { waitMin: 30, marginMin: 2, maxRetries: 3 };
 
 /** Thứ tự xen kẽ: lần lặp r xoay danh sách biến thể r bước — mỗi biến thể lần lượt đứng ở mọi vị trí (bù trôi theo thời gian, cache ấm). */
 export function schedule(spec: BenchSpec): BenchRun[] {
@@ -293,6 +313,7 @@ export function runMetrics(task: Task, calls: CallRow[], accept?: BenchRun['acce
   const subtasks = task.runs.flatMap((r) => r.subtasks);
   const reviewed = task.runs.filter((r) => r.review);
   const latest = task.projectChecks?.latest;
+  const limited = quotaCalls(calls);
   return {
     status: task.status,
     wallSec: Number.isFinite(t1 - t0) ? Math.max(0, Math.round((t1 - t0) / 1000)) : 0,
@@ -315,7 +336,71 @@ export function runMetrics(task: Task, calls: CallRow[], accept?: BenchRun['acce
       acceptTotal: accept ? accept.length : undefined,
     },
     models: [...models],
+    ...(limited.length ? { quota: { calls: limited.length, phases: [...new Set(limited.map((c) => c.phase))] } } : {}),
   };
+}
+
+/** Model claude-cli ghi cho câu trả lời do chính CLI sinh (thông báo lỗi, hạn mức) — không phải model thật chạy. */
+export const SYNTHETIC_MODEL = '<synthetic>';
+
+/**
+ * Lượt gọi chạm hạn mức gói/nhà cung cấp — vd. claude-cli trả `model: '<synthetic>'`, lỗi "You've hit your 5-hour limit · resets
+ * 5:10pm (Asia/Bangkok)", 0 công cụ. Phân loại bằng cùng luật với bộ điều phối (`classifyError` → quota).
+ */
+export function quotaCalls(calls: CallRow[]): CallRow[] {
+  return calls.filter((c) => !!c.error && (c.errorKind === 'quota' || classifyError(undefined, c.error) === 'quota'));
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Độ lệch (ms) giờ treo tường của múi giờ `tz` so với UTC tại thời điểm `at`; múi giờ lạ → undefined. */
+function tzOffset(tz: string | undefined, at: number): number | undefined {
+  try {
+    const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    const p = Object.fromEntries(f.formatToParts(new Date(at)).map((x) => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - Math.floor(at / 1000) * 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Giờ hạn mức mở lại, đọc từ thông báo lỗi: "resets 5:10pm (Asia/Bangkok)", "resets Jan 3, 5pm (Asia/Bangkok)" (giờ treo tường
+ * theo múi giờ trong ngoặc; không có thì múi giờ máy), hoặc các dạng `parseRetryAt` hiểu (epoch, ISO, "in 5 minutes").
+ * Không đọc được, hoặc kết quả vô lý (đã qua, xa hơn 8 ngày) → undefined.
+ */
+export function quotaResetAt(text: string, now: number): number | undefined {
+  const sane = (t: number | undefined) => (t !== undefined && Number.isFinite(t) && t > now - 60_000 && t < now + 8 * 86_400_000 ? t : undefined);
+  const direct = sane(parseRetryAt(undefined, text, now));
+  if (direct !== undefined) return direct;
+  const m = /\bresets?\s+(?:at\s+)?(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?(?!\d)\s*(?:\(([\w+\-/]+)\))?/i.exec(text);
+  if (!m || (!m[4] && !m[5])) return undefined;
+  let hour = Number(m[3]);
+  const minute = Number(m[4] ?? 0);
+  const ampm = m[5]?.toLowerCase().replace(/\./g, '');
+  if (hour > 23 || minute > 59 || (ampm && (hour < 1 || hour > 12))) return undefined;
+  if (ampm === 'pm' && hour < 12) hour += 12;
+  if (ampm === 'am' && hour === 12) hour = 0;
+  const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+  if (m[1] && month < 0) return undefined;
+  const tz = m[6];
+  const off = tzOffset(tz, now) ?? tzOffset(undefined, now);
+  if (off === undefined) return undefined;
+  const wall = new Date(now + off); // giờ treo tường "bây giờ" ở múi giờ đó, đọc bằng getUTC*
+  const year = wall.getUTCFullYear();
+  const at = (y: number, mo: number, d: number) => {
+    const guess = Date.UTC(y, mo, d, hour, minute) - off;
+    return Date.UTC(y, mo, d, hour, minute) - (tzOffset(tz, guess) ?? off); // chỉnh lại nếu qua mốc đổi giờ
+  };
+  let t: number;
+  if (month >= 0) {
+    t = at(year, month, Number(m[2]));
+    if (t < now - 86_400_000) t = at(year + 1, month, Number(m[2]));
+  } else {
+    t = at(year, wall.getUTCMonth(), wall.getUTCDate());
+    if (t <= now) t = at(year, wall.getUTCMonth(), wall.getUTCDate() + 1);
+  }
+  return sane(t);
 }
 
 function defaultRunCommand(cwd: string, command: string, timeoutMs: number): { code: number | null; ms: number; tail: string } {
@@ -325,8 +410,74 @@ function defaultRunCommand(cwd: string, command: string, timeoutMs: number): { c
   return { code: r.error ? null : r.status, ms: Date.now() - t0, tail: out.slice(-600) };
 }
 
+const isInside = (p: string, root: string) => {
+  const rel = path.relative(root, p);
+  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+/**
+ * Liên kết (symlink, junction) trong worktree trỏ RA NGOÀI worktree (hoặc hỏng). Trên Windows, `git worktree remove --force` xóa xuyên
+ * junction — vd. `node_modules` nối tới repo thật sẽ bị xóa theo. Trong `node_modules` thật chỉ xét mục trực tiếp và `@scope/*`
+ * (chỗ `npm link` đặt liên kết), không đi sâu hơn.
+ */
+export function outsideLinks(root: string, maxDepth = 8): string[] {
+  const out: string[] = [];
+  let rootReal: string;
+  try {
+    rootReal = fs.realpathSync.native(root);
+  } catch {
+    return out;
+  }
+  const walk = (dir: string, depth: number, inModules: number) => {
+    let ents: fs.Dirent[];
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      if (e.name === '.git') continue;
+      const p = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        let target: string | undefined;
+        try {
+          target = fs.realpathSync.native(p);
+        } catch {
+          target = undefined;
+        }
+        if (!target || !isInside(target, rootReal)) out.push(p);
+      } else if (e.isDirectory() && depth < maxDepth) {
+        if (inModules === 1 && !e.name.startsWith('@')) continue; // node_modules/<gói>: không đi sâu
+        if (inModules === 2) continue; // node_modules/@scope/<gói>
+        walk(p, depth + 1, e.name === 'node_modules' ? 1 : inModules ? inModules + 1 : 0);
+      }
+    }
+  };
+  walk(root, 0, 0);
+  return out;
+}
+
+/** Gỡ các liên kết (chỉ gỡ liên kết, không đụng thư mục đích). Trả về liên kết gỡ không được. */
+function unlinkAll(links: string[]): string[] {
+  const failed: string[] = [];
+  for (const l of links) {
+    try {
+      fs.unlinkSync(l);
+    } catch {
+      try {
+        fs.rmdirSync(l); // junction cũ: rmdir gỡ điểm nối, không xóa nội dung đích
+      } catch {
+        failed.push(l);
+      }
+    }
+  }
+  return failed;
+}
+
 /**
  * Lưu nhánh của lượt (`base..nhánh` thành bundle + patch) vào thư mục bench rồi gỡ worktree và nhánh khỏi repo dự án.
+ * Nhánh không có commit nào (vd. lượt hỏng ngay từ đầu): git từ chối bundle rỗng → không lưu gì, vẫn gỡ nếu worktree sạch
+ * (`git status --porcelain` rỗng). Trước khi gỡ, tháo liên kết trỏ ra ngoài worktree (junction `node_modules`…).
  * Xem lại: `git bundle unbundle <tệp>` hoặc `git fetch <tệp> <nhánh>` trong repo dự án; patch đọc trực tiếp.
  */
 export function archiveRun(benchDir: string, run: Pick<BenchRun, 'key'>, task: Pick<Task, 'workspace' | 'branch' | 'baseRef'>): NonNullable<BenchRun['archived']> {
@@ -340,25 +491,40 @@ export function archiveRun(benchDir: string, run: Pick<BenchRun, 'key'>, task: P
   const out: NonNullable<BenchRun['archived']> = {};
   const notes: string[] = [];
   const range = task.baseRef ? `${task.baseRef}..${task.branch}` : task.branch;
-  const bundle = path.join(benchDir, `${safe}.bundle`);
-  const b = git(repo, ['bundle', 'create', bundle, range], 120_000);
-  if (b.ok) out.bundle = path.basename(bundle);
-  else notes.push(`bundle lỗi: ${b.out.slice(0, 160)}`);
-  if (task.baseRef) {
-    const patch = path.join(benchDir, `${safe}.patch`);
-    const d = git(repo, ['diff', '--no-color', '--no-ext-diff', `--output=${patch}`, task.baseRef, task.branch], 120_000);
-    if (d.ok) out.patch = path.basename(patch);
-    else notes.push(`patch lỗi: ${d.out.slice(0, 160)}`);
-  }
-  // chỉ gỡ khi đã lưu được — không làm mất kết quả của lượt
-  if (out.bundle) {
-    const rm = git(repo, ['worktree', 'remove', '--force', wt], 120_000);
-    if (!rm.ok) notes.push(`gỡ worktree chưa được: ${rm.out.slice(0, 160)}`);
-    else {
-      const br = git(repo, ['branch', '-D', task.branch], 30_000);
-      if (!br.ok) notes.push(`xóa nhánh chưa được: ${br.out.slice(0, 160)}`);
+  const count = git(repo, ['rev-list', '--count', range], 60_000);
+  const empty = count.ok && Number(count.out.trim().split('\n').pop()) === 0;
+  let removable = false;
+  if (empty) {
+    out.empty = true;
+    const st = git(wt, ['status', '--porcelain'], 60_000);
+    if (st.ok && !st.out.trim()) removable = true;
+    else notes.push(st.ok ? `nhánh không có commit nhưng worktree còn thay đổi chưa commit — giữ lại để xem (${st.out.split('\n').length} tệp)` : `không đọc được trạng thái worktree: ${st.out.slice(0, 160)}`);
+  } else {
+    const bundle = path.join(benchDir, `${safe}.bundle`);
+    const b = git(repo, ['bundle', 'create', bundle, range], 120_000);
+    if (b.ok) out.bundle = path.basename(bundle);
+    else notes.push(`bundle lỗi: ${b.out.slice(0, 160)}`);
+    if (task.baseRef) {
+      const patch = path.join(benchDir, `${safe}.patch`);
+      const d = git(repo, ['diff', '--no-color', '--no-ext-diff', `--output=${patch}`, task.baseRef, task.branch], 120_000);
+      if (d.ok) out.patch = path.basename(patch);
+      else notes.push(`patch lỗi: ${d.out.slice(0, 160)}`);
     }
-    git(repo, ['worktree', 'prune'], 30_000);
+    // chỉ gỡ khi đã lưu được — không làm mất kết quả của lượt
+    removable = !!out.bundle;
+  }
+  if (removable) {
+    const stuck = unlinkAll(outsideLinks(wt));
+    if (stuck.length) notes.push(`chưa gỡ được liên kết trỏ ra ngoài worktree (${stuck.map((l) => path.relative(wt, l)).join(', ').slice(0, 160)}) — không gỡ worktree để khỏi xóa xuyên junction`);
+    else {
+      const rm = git(repo, ['worktree', 'remove', '--force', wt], 120_000);
+      if (!rm.ok) notes.push(`gỡ worktree chưa được: ${rm.out.slice(0, 160)}`);
+      else {
+        const br = git(repo, ['branch', '-D', task.branch], 30_000);
+        if (!br.ok) notes.push(`xóa nhánh chưa được: ${br.out.slice(0, 160)}`);
+      }
+      git(repo, ['worktree', 'prune'], 30_000);
+    }
   }
   if (notes.length) out.note = notes.join('; ');
   return out;
@@ -379,6 +545,13 @@ function save(dir: string, st: BenchState): void {
   writeJsonAtomic(stateFile(dir), st);
 }
 
+/** Đưa lượt về chờ giao lại: bỏ mọi thứ thuộc lần giao hỏng (nhiệm vụ, số đo, lưu trữ, ghi chú, nghiệm thu). */
+function resetRun(run: BenchRun): void {
+  run.status = 'pending';
+  for (const k of ['taskId', 'submittedAt', 'finishedAt', 'metrics', 'archived', 'note', 'accept', 'paused'] as const) delete run[k];
+  run.overlap = [];
+}
+
 /** Các nhiệm vụ thật (không phải của benchtest này) đang chạy/chờ chạy. */
 export function busyTasks(tasks: Task[], own: Set<string>): Task[] {
   return tasks.filter((t) => ACTIVE.includes(t.status) && !own.has(t.id));
@@ -392,15 +565,39 @@ export async function runBench(dir: string, client: BenchClient, deps: BenchDeps
   const st = loadState(dir);
   const spec = st.spec;
   const idle = { quietSec: 120, pollSec: 15, maxWaitMin: 720, ...spec.idle };
+  const quota = { ...QUOTA_DEFAULTS, ...spec.quota };
   const poll = idle.pollSec * 1000;
-  const own = new Set(st.runs.map((r) => r.taskId).filter((x): x is string => !!x));
+  const own = new Set(st.runs.flatMap((r) => [r.taskId, ...(r.retries ?? []).map((x) => x.taskId)]).filter((x): x is string => !!x));
   const exec = client.runCommand ?? defaultRunCommand;
+  const stamp = (ms: number) => new Date(ms).toLocaleString('vi-VN');
   let first = true;
-  for (const run of st.runs) {
+  /** Số lần chạm hạn mức liên tiếp trong lần chạy này (resume đếm lại từ 0). */
+  let quotaStreak = 0;
+  for (let i = 0; i < st.runs.length; i++) {
+    const run = st.runs[i];
     if (run.status === 'done' || run.status === 'failed') continue;
     if (deps.signal?.aborted) break;
     if (run.status === 'pending') {
       if (!first && spec.gapSec) await deps.sleep(spec.gapSec * 1000);
+      // ── vừa chạm hạn mức: chờ tới giờ mở lại rồi mới giao (lượt giao lúc này chắc chắn hỏng trong ~1 phút)
+      const until = st.quotaUntil ? Date.parse(st.quotaUntil) : NaN;
+      if (Number.isFinite(until) && until > deps.now()) {
+        if (until - deps.now() > idle.maxWaitMin * 60_000) {
+          st.status = 'stopped';
+          save(dir, st);
+          deps.log(`⏹ Hạn mức mở lại lúc ${stamp(until)} — quá ${idle.maxWaitMin} phút chờ; dừng. Chạy tiếp bằng: ccoding bench resume ${dir}`);
+          return st;
+        }
+        deps.log(`⏳ ${run.key}: chờ hạn mức mở lại lúc ${stamp(until)}`);
+        st.status = 'waiting';
+        save(dir, st);
+        while (deps.now() < until && !deps.signal?.aborted) await deps.sleep(Math.max(1000, Math.min(60_000, until - deps.now())));
+        if (deps.signal?.aborted) break;
+      }
+      if (st.quotaUntil) {
+        delete st.quotaUntil;
+        save(dir, st);
+      }
       // ── chờ máy rảnh: không có nhiệm vụ thật nào đang chạy/chờ trong quietSec giây liên tục
       const waitStart = deps.now();
       let quietSince: number | undefined;
@@ -469,9 +666,42 @@ export async function runBench(dir: string, client: BenchClient, deps: BenchDeps
       break;
     }
     if (task) {
+      const calls = client.calls(task.id);
+      const limited = quotaCalls(calls);
+      if (limited.length) {
+        // ── chạm hạn mức: lượt sau chờ tới giờ mở lại; nhiệm vụ chưa xong = hỏng vì hạ tầng → chạy lại lượt này
+        const last = limited[limited.length - 1];
+        const msg = last.error ?? '';
+        // giờ trong thông báo tính theo lúc lượt gọi bị chặn (không phải lúc bench đọc) — "resets 5:10pm" đã qua thì không chờ tới mai
+        const hitAt = Date.parse(last.ts);
+        const reset = quotaResetAt(msg, Number.isFinite(hitAt) ? hitAt : deps.now());
+        const until = reset !== undefined ? reset + quota.marginMin * 60_000 : deps.now() + quota.waitMin * 60_000;
+        st.quotaUntil = new Date(Math.max(until, st.quotaUntil ? Date.parse(st.quotaUntil) || 0 : 0)).toISOString();
+        if (task.status !== 'done') {
+          quotaStreak++;
+          const retry = { taskId: task.id, reason: `hạn mức: ${msg.slice(0, 200)}`, at: new Date(deps.now()).toISOString(), weighted: runMetrics(task, calls).tokens.weighted } as NonNullable<BenchRun['retries']>[number];
+          if (spec.isolate !== false && task.branch) {
+            retry.archived = archiveRun(dir, { key: `${run.key}-hanmuc${(run.retries?.length ?? 0) + 1}` }, task);
+            if (retry.archived.note) deps.log(`⚠ ${run.key}: ${retry.archived.note}`);
+          }
+          (run.retries ??= []).push(retry);
+          resetRun(run);
+          if (quotaStreak > quota.maxRetries) {
+            st.status = 'stopped';
+            save(dir, st);
+            deps.log(`⏹ ${run.key}: chạm hạn mức ${quotaStreak} lần liên tiếp (trần ${quota.maxRetries} lần thử lại) — dừng. Chạy tiếp bằng: ccoding bench resume ${dir}`);
+            return st;
+          }
+          save(dir, st);
+          deps.log(`↻ ${run.key}: ${retry.taskId} hỏng vì chạm hạn mức ("${msg.slice(0, 120)}") — ${reset !== undefined ? `mở lại lúc ${stamp(reset)}` : `không đọc được giờ mở lại, chờ ${quota.waitMin} phút`}; chạy lại lượt này (lần ${quotaStreak}/${quota.maxRetries})`);
+          i--; // chạy lại đúng lượt này (chờ hạn mức ở đầu vòng)
+          continue;
+        }
+        deps.log(`⚠ ${run.key}: ${limited.length} lượt gọi chạm hạn mức (pha ${[...new Set(limited.map((c) => c.phase))].join(', ')}) nhưng nhiệm vụ đã xong — giữ kết quả; lượt sau chờ tới ${stamp(Date.parse(st.quotaUntil))}`);
+      } else quotaStreak = 0;
       if (task.status === 'done' && spec.accept?.length && task.workspace && fs.existsSync(task.workspace))
         run.accept = spec.accept.map((command) => ({ command, ...exec(task!.workspace!, command, 10 * 60_000) }));
-      run.metrics = runMetrics(task, client.calls(task.id), run.accept);
+      run.metrics = runMetrics(task, calls, run.accept);
       run.status = task.status === 'done' && !run.note ? 'done' : 'failed';
       if (spec.isolate !== false && task.branch) {
         run.archived = archiveRun(dir, run, task);
@@ -496,7 +726,12 @@ export interface VariantSummary {
   id: string;
   label?: string;
   options: Partial<TaskOptions>;
+  /** Lượt hợp lệ để so chất lượng: có số đo, không hỏng vì hạ tầng. */
   runs: number;
+  /** Lượt hỏng vì hạ tầng (hạn mức gói, mọi lượt gọi lỗi mà 0 công cụ) — không tính vào so chất lượng. */
+  infra: number;
+  /** Biến thể có pha CTO nghiệm thu (chế độ một agent thì không) — cờ "cần xem" chỉ so được giữa các biến thể cùng có. */
+  ctoAccept: boolean;
   /** Lượt hợp lệ để so thời gian: xong, không chạy chồng nhiệm vụ thật, không tạm dừng. */
   clean: number;
   done: number;
@@ -512,9 +747,22 @@ export interface VariantSummary {
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 const pct = (v: number, b: number) => (b ? Math.round(((v - b) / b) * 1000) / 10 : 0);
 
+/**
+ * Lượt hỏng vì hạ tầng, không phải vì chất lượng của biến thể: có lượt gọi chạm hạn mức, hoặc (state cũ chưa ghi `quota`) mọi
+ * lượt gọi lỗi mà không có thao tác công cụ nào. Lượt đã xong thì không tính (kết quả vẫn dùng được).
+ */
+export function infraFailure(r: Pick<BenchRun, 'status' | 'metrics'>): string | undefined {
+  const m = r.metrics;
+  if (!m || r.status === 'done') return undefined;
+  if (m.quota?.calls) return 'hạn mức';
+  if (m.calls > 0 && m.failedCalls === m.calls && m.tools.total === 0) return m.models.length && m.models.every((x) => x === SYNTHETIC_MODEL) ? 'hạn mức' : 'mọi lượt gọi lỗi, 0 công cụ';
+  return undefined;
+}
+
 export function summarize(st: BenchState): VariantSummary[] {
   const out = st.spec.variants.map((v): VariantSummary => {
-    const runs = st.runs.filter((r) => r.variant === v.id && r.metrics);
+    const measured = st.runs.filter((r) => r.variant === v.id && r.metrics);
+    const runs = measured.filter((r) => !infraFailure(r));
     const ok = runs.filter((r) => r.status === 'done');
     const clean = ok.filter((r) => !r.overlap.length && !r.paused);
     const ms = ok.map((r) => r.metrics!);
@@ -537,6 +785,8 @@ export function summarize(st: BenchState): VariantSummary[] {
       label: v.label,
       options: v.options,
       runs: runs.length,
+      infra: measured.length - runs.length,
+      ctoAccept: (v.mode ?? st.spec.mode) !== 'agent',
       clean: clean.length,
       done: ok.length,
       mean: {
@@ -575,21 +825,37 @@ export function summarize(st: BenchState): VariantSummary[] {
       tools: pct(s.mean.tools, base.mean.tools),
     };
     if (!s.done || !base.done) {
-      s.verdict = 'Chưa đủ lượt xong để so';
+      s.verdict = `Chưa đủ lượt xong để so${s.infra || base.infra ? ` (lượt hỏng vì hạ tầng không tính: ${s.id} ${s.infra}, gốc ${base.infra})` : ''}`;
       continue;
     }
-    const worse =
-      s.done < s.runs ||
-      rate(s.quality.approved, s.quality.reviewed) < rate(base.quality.approved, base.quality.reviewed) ||
-      rate(s.quality.checksOk, s.quality.checksTotal) < rate(base.quality.checksOk, base.quality.checksTotal) ||
-      rate(s.quality.acceptOk, s.quality.acceptTotal) < rate(base.quality.acceptOk, base.quality.acceptTotal) ||
-      s.quality.attention / Math.max(1, s.runs) > base.quality.attention / Math.max(1, base.runs);
-    // "rõ" khi dải min–max của hai bên không chồng nhau (ít lượt lặp nên không dùng kiểm định thống kê)
-    const clearly = s.range.weighted[1] < base.range.weighted[0];
-    if (worse) s.verdict = 'Chất lượng kém hơn gốc — không đổi mặc định';
-    else if (s.delta.weighted <= -10 && clearly) s.verdict = `Tốt hơn rõ (token quy đổi ${s.delta.weighted}%, dải không chồng gốc), chất lượng không kém — có thể đổi mặc định`;
-    else if (s.delta.weighted < 0) s.verdict = `Có xu hướng tốt hơn (${s.delta.weighted}%) nhưng nằm trong biên dao động — cần thêm lượt lặp`;
-    else s.verdict = `Không tốt hơn (token quy đổi ${s.delta.weighted > 0 ? '+' : ''}${s.delta.weighted}%)`;
+    // Chất lượng so trên lượt hợp lệ (đã bỏ lượt hỏng vì hạ tầng). Lệnh nghiệm thu (test ẩn) là thước đo chính; cờ "cần xem" của CTO
+    // chỉ so khi có cả hai phía không có lệnh nghiệm thu VÀ cả hai đều có pha CTO nghiệm thu (chế độ một agent không có).
+    const q = s.quality;
+    const bq = base.quality;
+    const frac = (a: number, b: number) => `${a}/${b}`;
+    const reasons: string[] = [];
+    if (rate(s.done, s.runs) < rate(base.done, base.runs)) reasons.push(`xong ${frac(s.done, s.runs)} lượt, gốc ${frac(base.done, base.runs)}`);
+    if (rate(q.acceptOk, q.acceptTotal) < rate(bq.acceptOk, bq.acceptTotal)) reasons.push(`nghiệm thu ${frac(q.acceptOk, q.acceptTotal)}, gốc ${frac(bq.acceptOk, bq.acceptTotal)}`);
+    if (rate(q.checksOk, q.checksTotal) < rate(bq.checksOk, bq.checksTotal)) reasons.push(`lệnh kiểm tra ${frac(q.checksOk, q.checksTotal)}, gốc ${frac(bq.checksOk, bq.checksTotal)}`);
+    if (rate(q.approved, q.reviewed) < rate(bq.approved, bq.reviewed)) reasons.push(`review duyệt ${frac(q.approved, q.reviewed)}, gốc ${frac(bq.approved, bq.reviewed)}`);
+    const byAccept = q.acceptTotal > 0 && bq.acceptTotal > 0;
+    const attnComparable = s.ctoAccept && base.ctoAccept;
+    const attnWorse = attnComparable && q.attention / Math.max(1, s.runs) > bq.attention / Math.max(1, base.runs);
+    if (attnWorse && !byAccept) reasons.push(`cần xem ${frac(q.attention, s.runs)}, gốc ${frac(bq.attention, base.runs)}`);
+    const notes: string[] = [];
+    if (attnWorse && byAccept) notes.push(`cờ cần xem ${frac(q.attention, s.runs)}, gốc ${frac(bq.attention, base.runs)} — chỉ tham khảo, chất lượng so bằng lệnh nghiệm thu`);
+    if (!attnComparable && (q.attention || bq.attention)) notes.push(`${s.ctoAccept ? 'gốc' : s.id} không có pha CTO nghiệm thu — không so cờ cần xem`);
+    if (s.infra || base.infra) notes.push(`bỏ ${s.infra + base.infra} lượt hỏng vì hạ tầng khỏi so sánh`);
+    const tail = notes.length ? ` (${notes.join('; ')})` : '';
+    // "rõ" khi dải min–max của hai bên không chồng nhau (ít lượt lặp nên không dùng kiểm định thống kê) — cần ≥ 2 lượt xong mỗi bên
+    const few = Math.min(s.done, base.done) < 2;
+    const clearly = !few && s.range.weighted[1] < base.range.weighted[0];
+    if (reasons.length) s.verdict = `Chất lượng kém hơn gốc (${reasons.join('; ')}) — không đổi mặc định${tail}`;
+    else if (s.delta.weighted <= -10 && clearly) s.verdict = `Tốt hơn rõ (token quy đổi ${s.delta.weighted}%, dải không chồng gốc), chất lượng không kém — có thể đổi mặc định${tail}`;
+    else if (s.delta.weighted <= -10 && few)
+      s.verdict = `Rẻ hơn (token quy đổi ${s.delta.weighted}%), chất lượng không kém, nhưng ${base.done < 2 ? `gốc chỉ có ${base.done}` : `${s.id} chỉ có ${s.done}`} lượt hợp lệ — chưa đủ để đổi mặc định, cần thêm lượt lặp${tail}`;
+    else if (s.delta.weighted < 0) s.verdict = `Có xu hướng tốt hơn (${s.delta.weighted}%) nhưng nằm trong biên dao động — cần thêm lượt lặp${tail}`;
+    else s.verdict = `Không tốt hơn (token quy đổi ${s.delta.weighted > 0 ? '+' : ''}${s.delta.weighted}%)${tail}`;
   }
   return out;
 }
@@ -610,22 +876,31 @@ export function reportMarkdown(st: BenchState): string {
   L.push(`- Đề bài: ${s.brief.replace(/\s+/g, ' ').slice(0, 300)}${s.brief.length > 300 ? '…' : ''}`);
   if (s.options && Object.keys(s.options).length) L.push(`- Tùy chọn chung: ${optText(s.options)}`);
   if (s.accept?.length) L.push(`- Lệnh nghiệm thu: ${s.accept.map((c) => `\`${c}\``).join(', ')}`);
-  L.push(`- Token quy đổi = đầu vào + 1,25 × ghi cache + 0,1 × đọc cache + 5 × đầu ra (tỉ lệ giá API, đơn vị token đầu vào). Thời gian chỉ tính lượt "sạch" (không chạy chồng nhiệm vụ thật, không tạm dừng).`, '');
+  L.push(`- Token quy đổi = đầu vào + 1,25 × ghi cache + 0,1 × đọc cache + 5 × đầu ra (tỉ lệ giá API, đơn vị token đầu vào). Thời gian chỉ tính lượt "sạch" (không chạy chồng nhiệm vụ thật, không tạm dừng).`);
+  L.push(`- Chất lượng chỉ so trên lượt hợp lệ: lượt hỏng vì hạ tầng (chạm hạn mức gói, mọi lượt gọi lỗi mà 0 công cụ) được đếm riêng. Thước đo chính là lệnh nghiệm thu; cờ "cần xem" của CTO chỉ để tham khảo và không so với biến thể không có pha CTO nghiệm thu (chế độ một agent).`, '');
   L.push('## Biến thể', '');
-  for (const v of s.variants) L.push(`- **${v.id}**${v.id === s.variants[0].id ? ' (gốc)' : ''}${v.label ? ` — ${v.label}` : ''}: ${optText(v.options)}`);
+  for (const v of s.variants) L.push(`- **${v.id}**${v.id === s.variants[0].id ? ' (gốc)' : ''}${v.label ? ` — ${v.label}` : ''}: ${optText(v.options)}${v.mode ? ` · chế độ ${v.mode}${v.agentId ? ` (${v.agentId})` : ''}` : ''}`);
   L.push('', '## Tổng hợp (trung bình mỗi lượt)', '');
-  L.push('| Biến thể | Xong/lượt | Thời gian (s) | Token quy đổi | Δ | Đầu ra | Ghi cache | Đọc cache | USD* | Công cụ | Đọc/tìm | Ký tự gửi lại | Duyệt | Kiểm tra | Nghiệm thu |');
-  L.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  L.push('| Biến thể | Xong/lượt hợp lệ | Hỏng hạ tầng | Thời gian (s) | Token quy đổi | Δ | Đầu ra | Ghi cache | Đọc cache | USD* | Công cụ | Đọc/tìm | Ký tự gửi lại | Duyệt | Kiểm tra | Nghiệm thu | Cần xem |');
+  L.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const v of sum) {
     const q = v.quality;
     L.push(
-      `| ${v.id} | ${v.done}/${v.runs} | ${v.mean.wallSec ?? '—'}${v.range.wallSec ? ` (${v.range.wallSec[0]}–${v.range.wallSec[1]})` : ''}${v.delta?.wallSec !== undefined ? ` ${sgn(v.delta.wallSec)}` : ''} | ${n0(v.mean.weighted)} (${n0(v.range.weighted[0])}–${n0(v.range.weighted[1])}) | ${v.delta ? sgn(v.delta.weighted) : 'gốc'} | ${n0(v.mean.output)} | ${n0(v.mean.cacheWrite)} | ${n0(v.mean.cacheRead)} | ${v.mean.costUsd} | ${v.mean.tools} | ${v.mean.reads} | ${n0(v.mean.resentChars)} | ${q.reviewed ? `${q.approved}/${q.reviewed}` : '—'} | ${q.checksTotal ? `${q.checksOk}/${q.checksTotal}` : '—'} | ${q.acceptTotal ? `${q.acceptOk}/${q.acceptTotal}` : '—'} |`,
+      `| ${v.id} | ${v.done}/${v.runs} | ${v.infra || '—'} | ${v.mean.wallSec ?? '—'}${v.range.wallSec ? ` (${v.range.wallSec[0]}–${v.range.wallSec[1]})` : ''}${v.delta?.wallSec !== undefined ? ` ${sgn(v.delta.wallSec)}` : ''} | ${n0(v.mean.weighted)} (${n0(v.range.weighted[0])}–${n0(v.range.weighted[1])}) | ${v.delta ? sgn(v.delta.weighted) : 'gốc'} | ${n0(v.mean.output)} | ${n0(v.mean.cacheWrite)} | ${n0(v.mean.cacheRead)} | ${v.mean.costUsd} | ${v.mean.tools} | ${v.mean.reads} | ${n0(v.mean.resentChars)} | ${q.reviewed ? `${q.approved}/${q.reviewed}` : '—'} | ${q.checksTotal ? `${q.checksOk}/${q.checksTotal}` : '—'} | ${q.acceptTotal ? `${q.acceptOk}/${q.acceptTotal}` : '—'} | ${v.ctoAccept ? `${q.attention}/${v.runs}` : 'không có CTO'} |`,
     );
   }
   L.push('', '\\* USD: chi phí quy đổi theo giá API do runtime báo (gói đăng ký không trả tiền theo token — chỉ để so tương đối giữa các model).', '');
   L.push('## Kết luận sơ bộ', '');
   for (const v of sum.slice(1)) L.push(`- **${v.id}**: ${v.verdict}`);
   L.push('', '> Ít lượt lặp → kết luận chỉ là sơ bộ. Chỉ đổi mặc định khi biến thể tốt hơn rõ và chất lượng không kém; nếu nằm trong biên dao động thì chạy thêm lượt.', '');
+  const infra = st.runs.filter((r) => infraFailure(r));
+  const retried = st.runs.filter((r) => r.retries?.length);
+  if (infra.length || retried.length) {
+    L.push('## Lượt hỏng vì hạ tầng (không tính vào so chất lượng)', '');
+    for (const r of infra) L.push(`- ${r.key} (${r.taskId ?? '—'}): ${infraFailure(r)}${r.metrics?.quota ? ` — ${r.metrics.quota.calls} lượt gọi chạm hạn mức ở pha ${r.metrics.quota.phases.join(', ')}` : ''}; ${r.metrics?.wallSec ?? '—'} s, ${r.metrics?.tools.total ?? 0} công cụ`);
+    for (const r of retried) for (const x of r.retries!) L.push(`- ${r.key}: lần giao ${x.taskId} bỏ vì ${x.reason.replace(/\|/g, '/')} — đã chạy lại${x.weighted ? ` (tốn ${n0(x.weighted)} token quy đổi)` : ''}`);
+    L.push('');
+  }
   const phases = [...new Set(sum.flatMap((v) => Object.keys(v.byPhase)))];
   if (phases.length) {
     L.push('## Theo pha (token quy đổi · giây gọi cộng dồn)', '');
@@ -638,7 +913,19 @@ export function reportMarkdown(st: BenchState): string {
   L.push('|---|---|---|---|---|---|---|---|---|---|');
   for (const r of st.runs) {
     const m = r.metrics;
-    const note = [r.note, r.archived?.note ? `lưu/gỡ: ${r.archived.note}` : '', r.overlap.length ? `chạy chồng ${r.overlap.join(', ')}` : '', r.paused ? 'có tạm dừng' : '', m?.quality.attention ? `cần xem (${m.quality.attention})` : '', r.accept?.some((a) => a.code !== 0) ? `nghiệm thu lỗi: ${r.accept.filter((a) => a.code !== 0).map((a) => `\`${a.command}\``).join(', ')}` : '']
+    const infraWhy = infraFailure(r);
+    const note = [
+      infraWhy ? `hỏng vì hạ tầng (${infraWhy})` : '',
+      !infraWhy && m?.quota ? `chạm hạn mức ở pha ${m.quota.phases.join(', ')}` : '',
+      r.retries?.length ? `chạy lại sau ${r.retries.length} lần hỏng hạ tầng (${r.retries.map((x) => x.taskId).join(', ')})` : '',
+      r.note,
+      r.archived?.empty ? 'nhánh không có commit' : '',
+      r.archived?.note ? `lưu/gỡ: ${r.archived.note}` : '',
+      r.overlap.length ? `chạy chồng ${r.overlap.join(', ')}` : '',
+      r.paused ? 'có tạm dừng' : '',
+      m?.quality.attention ? `cần xem (${m.quality.attention})` : '',
+      r.accept?.some((a) => a.code !== 0) ? `nghiệm thu lỗi: ${r.accept.filter((a) => a.code !== 0).map((a) => `\`${a.command}\``).join(', ')}` : '',
+    ]
       .filter(Boolean)
       .join('; ');
     L.push(

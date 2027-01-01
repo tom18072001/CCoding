@@ -150,6 +150,8 @@ export function parseReview(text: string, subtaskIds: string[]): ReviewResult {
 
 export interface AcceptResult {
   accepted: boolean;
+  /** CTO ghi "accepted": true trong khối kết luận (trước khi đối chiếu với bảng tiêu chí). */
+  claimed?: boolean;
   parsed: boolean;
   summary: string;
   criteria: Array<{ name: string; result: 'pass' | 'fail' | 'unknown'; evidence: string }>;
@@ -198,7 +200,7 @@ export function parseAcceptance(text: string): AcceptResult {
     .slice(0, 5);
   // kết luận chung phải khớp bảng: còn tiêu chí không đạt / chưa kiểm được thì chưa nghiệm thu
   const accepted = Boolean(raw.accepted) && criteria.length > 0 && criteria.every((c) => c.result === 'pass');
-  return { accepted, parsed: true, summary: String(raw.summary ?? '').slice(0, 600), criteria, risks, followUps, body };
+  return { accepted, claimed: Boolean(raw.accepted), parsed: true, summary: String(raw.summary ?? '').slice(0, 600), criteria, risks, followUps, body };
 }
 
 export interface RouteResult {

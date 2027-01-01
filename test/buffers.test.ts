@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { ROOT } from '../src/config.js';
 import { Registry } from '../src/registry.js';
-import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, bufferSection, checkFixtures, effectiveSeverity, enforcementTable, fixtureDiff, isWaived, lintDiff, lintOutput, loadBuffers, parseBuffer, SECTIONS_BY_PHASE, validateBufferText } from '../src/buffers.js';
+import { appendLesson, bufferBlock, BUFFER_MAX_CHARS, bufferSection, checkFixtures, effectiveSeverity, enforcementTable, fixtureDiff, isWaived, lintDiff, lintFinal, lintOutput, loadBuffers, parseBuffer, SECTIONS_BY_PHASE, validateBufferText } from '../src/buffers.js';
 import { addedLines, git } from '../src/git.js';
 import { routePrompt } from '../src/prompts.js';
 import { createServer } from '../src/server.js';
@@ -253,6 +253,26 @@ test('kiểm tra trên diff: forbid/require theo tệp khớp paths, trích tệ
   assert.deepEqual(fixtureDiff('# file: a/b.py\nx = 1\ny'), [{ file: 'a/b.py', added: [{ line: 1, text: 'x = 1' }, { line: 2, text: 'y' }] }]);
   assert.throws(() => parseBuffer('e.md', "---\nid: e\napplies: [dev]\nchecks:\n  - id: k\n    section: 'X'\n    each: 'y'\n    on: diff\n---\n"), /chỉ dùng cho báo cáo/);
   assert.throws(() => parseBuffer('e.md', "---\nid: e\napplies: [dev]\nchecks:\n  - id: k\n    require: 'X'\n    paths: 'y'\n---\n"), /paths chỉ dùng với on: diff/);
+});
+
+test('kiểm tra on: final chạy trên báo cáo tổng hợp lúc nghiệm thu: không lẫn với báo cáo hạng mục hay diff; fixture, bảng luật; bộ đệm chung có đủ mục "Định nghĩa xong"', () => {
+  const b = parseBuffer(
+    'f.md',
+    "---\nid: f\napplies: [dev]\nchecks:\n  - id: fin\n    on: final\n    require: '^##\\s+Bước tiếp theo'\n    severity: major\n    message: thiếu bước tiếp theo\n    fixtures:\n      fail: ['## Tóm tắt']\n      pass: ['## Bước tiếp theo']\n  - id: rep\n    require: 'Tóm tắt'\n    message: thiếu tóm tắt\n---\n## Chỉ dẫn bắt buộc\n1. Có bước tiếp theo.\n",
+  );
+  assert.equal(b.checks[0].on, 'final');
+  assert.deepEqual(lintFinal('## Tóm tắt', b.checks, { title: '' }).map((x) => x.check), ['fin'], 'lintFinal chỉ chạy kiểm tra on: final');
+  assert.deepEqual(lintOutput('không có gì', b.checks, { title: '' }).map((x) => x.check), ['rep'], 'báo cáo hạng mục không chạy kiểm tra on: final');
+  assert.deepEqual(lintDiff([{ file: 'a.ts', added: [{ line: 1, text: 'x' }] }], b.checks, { title: '' }), []);
+  assert.deepEqual(checkFixtures(b), []);
+  assert.equal(checkFixtures({ id: 'f', checks: [{ ...b.checks[0], fixtures: { fail: ['## Bước tiếp theo'], pass: [] } }] }).length, 1, 'fixture on: final chạy bằng lintFinal');
+  assert.match(enforcementTable([b]), /`fin` — regex trên báo cáo tổng hợp \(nghiệm thu\)/);
+  assert.throws(() => parseBuffer('e.md', "---\nid: e\napplies: [dev]\nchecks:\n  - id: k\n    on: final\n    require: 'X'\n    runners: true\n---\n"), /runners\/unlessVerified chỉ dùng cho báo cáo hạng mục/);
+  assert.throws(() => parseBuffer('e.md', "---\nid: e\napplies: [dev]\nchecks:\n  - id: k\n    on: bua\n    require: 'X'\n---\n"), /on chỉ nhận report, diff hoặc final/);
+  // bộ đệm chung: mục "Định nghĩa xong" (Tóm tắt; việc còn mở và rủi ro; bước tiếp theo) có kiểm tra máy trên báo cáo tổng hợp
+  const office = reg().buffers.get('office')!;
+  assert.deepEqual(office.checks.filter((c) => c.on === 'final').map((c) => c.id), ['final-tom-tat', 'final-viec-mo-rui-ro', 'final-buoc-tiep']);
+  assert.match(bufferSection(office.body, 'Định nghĩa xong'), /Tóm tắt.*việc còn mở và rủi ro.*bước tiếp theo/);
 });
 
 test('kiểm tra mới chạy thử mức minor tới majorFrom; ngoại lệ có lý do + hạn + người duyệt, hết hạn thì chạy lại và cảnh báo', () => {
