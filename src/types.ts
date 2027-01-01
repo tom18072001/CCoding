@@ -298,6 +298,8 @@ export interface DeptRun {
   };
   /** Vòng review hiện tại (0 = review đầu) — giữ qua tạm dừng/tiếp tục để không vượt maxRevisions. */
   reviewRound?: number;
+  /** Đã dùng lượt lập lại kế hoạch do mã kích hoạt (`replanOnReject`) — chỉ một lần mỗi phòng. */
+  replanned?: boolean;
   /** Hạng mục còn phải sửa trong vòng hiện tại — tiếp tục sau tạm dừng thì sửa tiếp theo review đã có, không review lại. */
   revising?: string[];
   /** Ước lượng token của kế hoạch (sau khi lập/chốt) để cảnh báo nhiệm vụ quá lớn. */
@@ -337,6 +339,12 @@ export interface TaskOptions {
   bashMaxOutput?: number;
   repoMapMode?: 'full' | 'compact';
   phaseModels?: Partial<Record<Phase, string>>;
+  /** Runtime theo pha cho riêng nhiệm vụ (ablation: reviewer thuộc họ model khác), vd. `{ "review": "codex-cli" }` — ưu tiên hơn `runtime`. */
+  phaseRuntimes?: Partial<Record<Phase, string>>;
+  /** 'machine' = bỏ reviewer LLM, chỉ giữ cổng tất định (lệnh kiểm tra hồi quy, kiểm tra máy của bộ đệm, DOI/URL) — ablation D. Mặc định 'llm'. */
+  reviewMode?: 'llm' | 'machine';
+  /** Review cuối vẫn chưa duyệt sau hết vòng sửa → CCoding kích hoạt MỘT lượt lập lại kế hoạch (trưởng phòng thêm 1–4 hạng mục khắc phục). Mặc định tắt. */
+  replanOnReject?: boolean;
   /**
    * Nhãn lượt benchtest (`<bench>/<biến thể>#<lần>`). Đặt nhãn = nhiệm vụ đo đạc: không nhận lịch sử dự án, không vào lịch sử của
    * nhiệm vụ khác, không tự xóa góp ý trong hồ sơ agent — để mọi lượt cùng đầu vào.

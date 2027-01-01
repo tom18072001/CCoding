@@ -1550,18 +1550,22 @@ export class Orchestrator {
           const writer = [...done()].reverse().find((s) => this.isWriter(registry.agent(s.assignee), task, project));
           const machine = this.machineChecks(task, dept, items, writer);
           let reviewTools: ToolName[] = [];
-          const res = await this.call(
-            reviewer,
-            'review',
-            (tools) => {
-              reviewTools = tools;
-              return P.reviewPrompt(pctx, items, tools, changes, machine);
-            },
-            { ...base, hints: { brief: task.brief, subtasks: items.map((i) => stHint(i.st)), attempt } },
-          );
+          // ablation D: bỏ reviewer LLM — chỉ cổng tất định (hồi quy lệnh kiểm tra, kiểm tra máy, DOI/URL) quyết định duyệt
+          const machineOnly = task.options.reviewMode === 'machine';
+          const res = machineOnly
+            ? undefined
+            : await this.call(
+                reviewer,
+                'review',
+                (tools) => {
+                  reviewTools = tools;
+                  return P.reviewPrompt(pctx, items, tools, changes, machine);
+                },
+                { ...base, hints: { brief: task.brief, subtasks: items.map((i) => stHint(i.st)), attempt } },
+              );
           // review lỗi KHÔNG được coi là "duyệt"
-          if (res.error && !res.text) throw new Error(`Không review được: ${res.error}`);
-          review = parseReview(res.text, items.map((i) => i.st.id));
+          if (res?.error && !res.text) throw new Error(`Không review được: ${res.error}`);
+          review = res ? parseReview(res.text, items.map((i) => i.st.id)) : { approved: true, summary: 'Chỉ cổng tất định (không có reviewer LLM)', issues: [], checks: [], parsed: true };
           // kết luận GỐC của reviewer — KPI chấm độ đúng của reviewer theo trường này (approved có thể bị ép ngay dưới đây)
           const reviewerApproved = review.approved;
           // lệnh kiểm tra của dự án đạt trước khi sửa mà hỏng sau khi sửa → không duyệt, dù reviewer nói gì
@@ -1585,7 +1589,7 @@ export class Orchestrator {
             this.d.logs.write({ level: 'warn', kind: 'buffer.check', msg: `${dept.short}: ${machineMajor.length} lỗi kiểm tra máy của bộ đệm — ${machineMajor.map(({ id, f }) => `${id}/${f.check}`).join(', ')}`, taskId: task.id, department: dept.id, data: { findings: machineMajor.map(({ id, f }) => ({ subtask: id, check: f.check })) } });
           }
           // bằng chứng: lệnh reviewer thực sự chạy qua công cụ (không chỉ lời khai trong JSON)
-          const ran = (res.toolCalls ?? []).filter((tc) => tc.name === 'run_command');
+          const ran = (res?.toolCalls ?? []).filter((tc) => tc.name === 'run_command');
           const sys = task.projectChecks?.latest ?? [];
           const checks = [
             ...sys.map((r) => ({ command: r.command, exitCode: r.code ?? undefined, ok: r.ok, note: `CCoding tự chạy${r.summary ? ` — ${r.summary.slice(0, 120)}` : ''}` })),
@@ -1595,7 +1599,8 @@ export class Orchestrator {
           // chỉ lệnh kiểm chứng thật (test/typecheck/lint/build/migration) mới là bằng chứng — git status, rg… là khảo sát
           // bằng chứng có sẵn khi CCoding đã tự chạy lệnh kiểm tra của dự án (không phụ thuộc reviewer/model)
           const verified = sys.length ? true : reviewTools.includes('run_command') ? ran.some((tc) => isCheckCommand(tc.args)) : undefined;
-          run.review = { approved: review.approved, summary: review.summary, issues: review.issues, checks, verified, reviewerApproved };
+          // không có reviewer LLM → không có kết luận gốc để KPI chấm độ đúng của reviewer
+          run.review = { approved: review.approved, summary: review.summary, issues: review.issues, checks, verified, reviewerApproved: machineOnly ? undefined : reviewerApproved };
           const evidence =
             verified === false
               ? `\n⚠️ Reviewer có quyền chạy lệnh nhưng KHÔNG chạy lệnh kiểm tra nào (test/typecheck/lint/build)${ran.length ? ` — chỉ chạy lệnh khảo sát: ${ran.map((tc) => `\`${tc.args.slice(0, 60)}\``).join(', ')}` : ''} — kết luận chưa có bằng chứng chạy thật.`
@@ -1611,7 +1616,7 @@ export class Orchestrator {
           this.message(
             task,
             dept.id,
-            reviewer.id,
+            machineOnly ? 'system' : reviewer.id,
             'review',
             `${review.approved ? '✅ Duyệt' : '⚠️ Cần sửa'} — ${review.summary}${review.issues.length ? `\n${review.issues.map((i) => `- [${i.severity}] ${i.subtask}: ${i.comment}`).join('\n')}` : ''}${evidence}${machineLine}`,
           );
@@ -1657,6 +1662,18 @@ export class Orchestrator {
         }
       }
       run.revising = undefined;
+      // lập lại kế hoạch MỘT lần do mã kích hoạt (không do LLM tự quyết): review cuối vẫn chưa duyệt sau hết vòng sửa
+      if (task.options.replanOnReject && !solo && !run.replanned && run.review && !run.review.approved && run.review.by !== 'director' && run.review.issues.some((i) => i.severity !== 'minor')) {
+        run.replanned = true;
+        this.save(task);
+        if (await this.replan(task, run, pctx, base, lead, roster, rosterHints)) {
+          run.stage = 'finalized';
+          run.reviewRound = undefined;
+          run.revising = undefined;
+          this.save(task);
+          return this.runDepartment(task, run, project, prior);
+        }
+      }
       run.stage = 'reviewed';
       // review cuối chưa duyệt / lệnh kiểm tra còn hỏng → nhiệm vụ vẫn chạy xong nhưng gắn cờ "cần xem"
       if (run.review && !run.review.approved) task.attention = { reason: 'review', detail: `${dept.short}: ${run.review.summary.slice(0, 280)}`, at: nowIso() };
@@ -1703,6 +1720,26 @@ export class Orchestrator {
     this.message(task, dept.id, lead.id, 'final', `Báo cáo tổng hợp đã xong: ${extractSummary(finalText, 240)}`);
     this.save(task);
     return finalText;
+  }
+
+  /** Trưởng phòng lập 1–4 hạng mục khắc phục sau review cuối chưa duyệt; hạng mục cũ giữ nguyên. Trả số hạng mục thêm (0 = không lập được). */
+  private async replan(task: Task, run: DeptRun, pctx: P.Ctx, base: CallCtx, lead: AgentDef, roster: AgentDef[], rosterHints: unknown[]): Promise<number> {
+    const dept = base.dept!;
+    const issues = run.review!.issues.filter((i) => i.severity !== 'minor');
+    this.message(task, dept.id, 'system', 'system', `🔁 Review cuối vẫn chưa duyệt sau ${task.options.maxRevisions} vòng sửa — CCoding yêu cầu trưởng phòng lập lại kế hoạch (một lần).`);
+    this.setPhase(task, run, 'plan');
+    const res = await this.call(lead, 'plan', (tools) => P.replanPrompt(pctx, run.subtasks, run.review!.summary, issues, tools), { ...base, hints: { brief: task.brief, roster: rosterHints, department: dept.name, replan: true } });
+    if (res.error && !res.text) return 0;
+    const plan = parsePlan(res.text, roster, lead, task.brief);
+    if (!plan.parsed || !plan.subtasks.length) return 0;
+    const n0 = run.subtasks.length;
+    const picked = plan.subtasks.slice(0, 4);
+    const ids = new Map(picked.map((s, i) => [s.id, `S${n0 + i + 1}`]));
+    const added = picked.map((s) => ({ ...s, id: ids.get(s.id)!, dependsOn: s.dependsOn.map((d) => ids.get(d)).filter((x): x is string => !!x) }));
+    run.subtasks.push(...added);
+    this.message(task, dept.id, lead.id, 'plan', `${plan.summary || 'Kế hoạch khắc phục'}\n${P.planText(added)}`);
+    this.d.logs.write({ level: 'info', kind: 'plan.replan', msg: `${dept.short}: lập lại kế hoạch sau review chưa duyệt — thêm ${added.map((s) => s.id).join(', ')}`, taskId: task.id, department: dept.id, data: { added: added.length, issues: issues.length } });
+    return added.length;
   }
 
   private async executeAll(task: Task, run: DeptRun, pctx: P.Ctx, base: CallCtx, prior?: string): Promise<void> {
@@ -2868,7 +2905,7 @@ export class Orchestrator {
       if (ctx.subtask && ctx.run) this.checkSubtaskBudget(task, ctx.run, ctx.subtask);
       const cls = task.classification;
       const want = task.options.phaseModels?.[phase] ?? ctx.project?.models?.[agent.id] ?? config.phases?.models?.[phase] ?? agent.model;
-      const prefs = [task.options.runtime, ctx.project?.runtime, agent.runtime, config.runtime.default];
+      const prefs = [task.options.phaseRuntimes?.[phase], task.options.runtime, ctx.project?.runtime, agent.runtime, config.runtime.default];
       const { list, notes, skipped, deferred } = await runtimes.candidates(prefs, cls, want);
       if (notes.length) logs.write({ level: 'warn', kind: 'runtime.fallback', msg: `${notes.join('; ')}${list[0] ? ` → dùng ${list[0].label}` : ''}`, taskId: task.id, agentId: agent.id, department: deptId });
       if (deferred?.length) logs.write({ level: 'info', kind: 'runtime.deferred', msg: `Xếp sau (vừa bị giới hạn tốc độ): ${deferred.join(', ')} → dùng ${list[0]?.label ?? '?'}`, taskId: task.id, agentId: agent.id, department: deptId });
@@ -3445,6 +3482,12 @@ export function variantOptions(o: Partial<TaskOptions>): Partial<TaskOptions> {
     const pm = Object.fromEntries(Object.entries(o.phaseModels).filter(([k, v]) => VARIANT_PHASES.has(k) && typeof v === 'string' && /^[\w.:/-]{1,80}$/.test(v)));
     if (Object.keys(pm).length) out.phaseModels = pm as TaskOptions['phaseModels'];
   }
+  if (o.phaseRuntimes && typeof o.phaseRuntimes === 'object') {
+    const pr = Object.fromEntries(Object.entries(o.phaseRuntimes).filter(([k, v]) => VARIANT_PHASES.has(k) && typeof v === 'string' && /^[\w.:-]{1,60}$/.test(v)));
+    if (Object.keys(pr).length) out.phaseRuntimes = pr as TaskOptions['phaseRuntimes'];
+  }
+  if (o.reviewMode === 'machine') out.reviewMode = 'machine';
+  if (o.replanOnReject === true || String(o.replanOnReject) === 'true') out.replanOnReject = true;
   if (typeof o.variant === 'string' && o.variant.trim()) out.variant = o.variant.trim().slice(0, 60);
   return out;
 }

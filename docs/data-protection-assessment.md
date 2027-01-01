@@ -507,3 +507,16 @@ Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu, không 
 Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu DLCN. Thêm một đích ngoài (doi.org, API handle công khai) cho định danh công khai, trong phạm vi nhãn đã cho phép tra cứu web.
 
 **Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: mục [Bắt buộc] về fixture và điều kiện [Bắt buộc] đã có của `checkCommands` áp cho `fastChecks`.
+
+## Bổ sung 01/01/2027 — G2 harness: biến thể ablation, reviewer chỉ cổng tất định, lập lại kế hoạch do mã kích hoạt
+
+**Thay đổi:** tùy chọn nhiệm vụ `phaseRuntimes`, `reviewMode: machine`, `replanOnReject`; spec bench `ablation` (cùng ngân sách) và biến thể có `mode`/`agentId` riêng. Chi tiết: [BENCH.md](BENCH.md).
+
+| Tập dữ liệu / luồng | Đánh giá & biện pháp |
+|---|---|
+| `phaseRuntimes` (vd. review chạy `codex-cli`) | Chỉ đổi **thứ tự ưu tiên** runtime; vẫn qua `runtimes.candidates(…, classification, …)` nên nhãn Bảo mật/Hạn chế vẫn chỉ chạy runtime cục bộ, runtime không đạt nhãn bị loại như trước (GOV-01, PRE-06). Id runtime chỉ nhận ký tự an toàn, pha phải hợp lệ. Codex/Kimi vẫn chịu chặn MCP của G0 |
+| `reviewMode: machine` | Bớt một lượt gửi dữ liệu tới model (review); không thêm luồng |
+| `replanOnReject` | Thêm một lượt gọi trưởng phòng ở pha `plan`, đi qua `Orchestrator.call()` như mọi lượt khác (che bí mật/PII theo nhãn, ghi `prompts/`, đếm token). Log `plan.replan` chỉ ghi mã hạng mục và số đếm |
+| Spec ablation | Tệp spec do người vận hành soạn; không đổi chỗ lưu (`data/bench/`). Đề bài bench phải là dữ liệu tổng hợp/công khai hoặc bản sao đã làm sạch (điều kiện của G0) |
+
+Không thêm luồng ra ngoài, không đổi thời hạn lưu. **Kết luận: ĐẠT.**
