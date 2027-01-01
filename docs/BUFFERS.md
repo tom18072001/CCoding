@@ -16,11 +16,12 @@ Phòng `dev` nay hiển thị là **Phòng Sản phẩm** (id giữ nguyên `dev
 
 Theo bài nói "All Code Is Slop (Except Mine)" của Lauren Tan (AI Engineer, 11/2026): sửa lỗi lặp lại của agent bằng thiết kế mã trước, rồi kiểm tra tĩnh (lint, type, test), rồi chạy thật để xác minh; lời dặn trong tệp hướng dẫn là tầng mỏng nhất. Bộ đệm theo đúng thứ tự đó:
 
-1. **Kiểm tra máy** (`checks` trong frontmatter) — CCoding tự chạy ngay trước review, không qua model, trên một trong hai nguồn:
+1. **Kiểm tra máy** (`checks` trong frontmatter) — CCoding tự chạy, không qua model, trên một trong ba nguồn:
    - `on: report` (mặc định) — **văn bản báo cáo bàn giao** của từng hạng mục (câu trả lời cuối của agent). Đây là kiểm tra hình thức của lời khai: có mục "Đã kiểm chứng", có nguồn, không có câu cấm.
    - `on: diff` — **các dòng thêm trong worktree** của nhiệm vụ so với commit gốc (thay đổi đã và chưa commit, tệp mới chưa theo dõi; bỏ `.ccoding/`, tệp nhị phân, tệp > 512 KB). Đây là chính mã/tệp agent để lại: báo cáo viết đúng khuôn mà mã còn `// ... existing code unchanged` hay `it.skip(` thì vẫn bị bắt. Lỗi gán cho hạng mục ghi cuối cùng của phòng (như lệnh kiểm tra hồi quy), trích dạng `tệp:dòng: nội dung`.
+   - `on: final` — **báo cáo tổng hợp** của phòng (`<phòng>-FINAL.md`), chạy lúc **nghiệm thu** chứ không trước review. Dùng cho mục "Định nghĩa xong" (báo cáo có Tóm tắt, việc còn mở và rủi ro, bước tiếp theo): CCoding tự thêm tiêu chí "Định nghĩa xong của bộ đệm (máy kiểm báo cáo tổng hợp)" vào bảng nghiệm thu — đủ mục thì Đạt (bằng chứng trỏ tới tệp báo cáo), thiếu mục mức major thì Không, mức minor thì chỉ ghi "Chạy thử". Không giao sửa hạng mục.
 
-   Kết quả hiện cho reviewer trong mục "Kiểm tra máy của bộ đệm" và trên tin nhắn review (`🤖 Kiểm tra máy (bộ đệm): S1 ✓ · S2 ✗ …`). Kiểm tra mức **major** chưa đạt thì hạng mục **không được duyệt** dù reviewer nói gì, và được giao sửa (giống lệnh kiểm tra của dự án bị hồi quy). Mức **minor** chỉ báo cho reviewer.
+   Kết quả của `report`/`diff` hiện cho reviewer trong mục "Kiểm tra máy của bộ đệm" và trên tin nhắn review (`🤖 Kiểm tra máy (bộ đệm): S1 ✓ · S2 ✗ …`). Kiểm tra mức **major** chưa đạt thì hạng mục **không được duyệt** dù reviewer nói gì, và được giao sửa (giống lệnh kiểm tra của dự án bị hồi quy). Mức **minor** chỉ báo cho reviewer.
 2. **Văn xuôi** (các mục `##`) — vào prompt theo pha, mỗi pha chỉ nhận mục nó cần, có trần độ dài.
 
 Khi Tom phải sửa cùng một lỗi lần thứ hai: thêm một kiểm tra máy trước. Chỉ khi máy không kiểm được mới ghi thêm một dòng "Bài học".
@@ -42,7 +43,7 @@ Nguồn sự thật là `SECTIONS_BY_PHASE` và `BUFFER_MAX_CHARS` trong [`src/b
 - **Bộ đệm đứng đầu phần bối cảnh chung** của lượt gọi: giống nhau giữa các nhiệm vụ cùng phòng, nên runtime có cache tiền tố dùng lại được (Manus, *Context Engineering for AI Agents*).
 - **Định tuyến** chỉ nhận dòng "Nhận diện" của từng phòng; điều phối viên không chép bộ đệm vào đề bài.
 - **Kế hoạch** nhận bảng định cỡ theo loại việc (Anthropic, *How we built our multi-agent research system*: việc tra cứu đơn giản một agent 3–10 lượt công cụ; so sánh 2–4 nhánh 10–15 lượt mỗi nhánh) và quy tắc mỗi hạng mục phải ghi mục tiêu, đầu vào, định dạng đầu ra, công cụ/nguồn, ranh giới.
-- **Nghiệm thu** nhận "Định nghĩa xong": CTO luôn rút ít nhất một tiêu chí từ đó.
+- **Nghiệm thu** nhận "Định nghĩa xong". Nếu bộ đệm của phòng có kiểm tra `on: final` thì CCoding kiểm mục đó bằng máy và tự thêm tiêu chí; CTO được dặn không rút tiêu chí từ mục này (tiêu chí CTO tự rút khớp "Định nghĩa xong" bị thay bằng tiêu chí máy). Không có kiểm tra `on: final` thì CTO vẫn rút ít nhất một tiêu chí như trước.
 
 Khi mâu thuẫn: quy tắc an toàn & dữ liệu > yêu cầu của nhiệm vụ và chỉ dẫn bổ sung > bộ đệm > hồ sơ vị trí. Chú thích HTML (`<!-- … -->`) trong tệp là ghi chú cho người sửa, không gửi cho model.
 
@@ -99,7 +100,7 @@ enforced:                      # chỉ dẫn (theo số) đã có mã NGOÀI b�
 …
 ```
 
-Mỗi kiểm tra có đúng một kiểu: `require`, `forbid`, hoặc `section` + `each` (chỉ với `on: report`). Với `on: diff`: `forbid` — không dòng thêm nào trong tệp khớp `paths` được khớp; `require` — phải có ít nhất một dòng thêm khớp (vd. `require: '\S'` + `paths` tệp test = "có sửa tệp test"). Biểu thức là regex JavaScript, luôn có cờ `m`; `flags` thêm `i`, `s`, `u`. Regex sai, thiếu `applies`, phòng không tồn tại, trùng id, mẫu `fixtures` không khớp, ngày `majorFrom`/`waive.until` sai, ngoại lệ thiếu lý do hay người duyệt đều báo lỗi khi nạp (`ccoding buffer check`, trang 🧠 Bộ đệm, nhật ký `registry`), và tệp lỗi không chặn các bộ đệm khác. Lưu qua giao diện thì bị từ chối. Ngoại lệ hết hạn thì kiểm tra tự chạy lại và `registry` cảnh báo.
+Mỗi kiểm tra có đúng một kiểu: `require`, `forbid`, hoặc `section` + `each` (chỉ với `on: report` hoặc `on: final`). `runners`/`unlessVerified` chỉ dùng với `on: report`. Với `on: diff`: `forbid` — không dòng thêm nào trong tệp khớp `paths` được khớp; `require` — phải có ít nhất một dòng thêm khớp (vd. `require: '\S'` + `paths` tệp test = "có sửa tệp test"). Biểu thức là regex JavaScript, luôn có cờ `m`; `flags` thêm `i`, `s`, `u`. Regex sai, thiếu `applies`, phòng không tồn tại, trùng id, mẫu `fixtures` không khớp, ngày `majorFrom`/`waive.until` sai, ngoại lệ thiếu lý do hay người duyệt đều báo lỗi khi nạp (`ccoding buffer check`, trang 🧠 Bộ đệm, nhật ký `registry`), và tệp lỗi không chặn các bộ đệm khác. Lưu qua giao diện thì bị từ chối. Ngoại lệ hết hạn thì kiểm tra tự chạy lại và `registry` cảnh báo.
 
 **Fixture là bằng chứng kiểm tra bắt đúng lỗi.** Mọi kiểm tra trong `buffers/` phải có ít nhất một mẫu `fail` (`test/buffers.test.ts` chặn). Mẫu nên là lỗi thật đã gặp, đã che tên và dữ liệu; mẫu `pass` là trường hợp dễ bắt nhầm. Mẫu không được giống khóa bí mật hay dữ liệu cá nhân (vd. `\n@pytest` bị đọc thành email), vì khi đó trang Bộ đệm không lưu được.
 

@@ -41,9 +41,10 @@ export interface BufferCheck {
   unlessVerified?: boolean;
   /**
    * Chạy trên gì: `report` (mặc định) — văn bản báo cáo bàn giao của hạng mục (lời khai); `diff` — các dòng THÊM trong diff của
-   * worktree nhiệm vụ so với commit gốc (gồm tệp mới chưa theo dõi, bỏ `.ccoding/`), tức là chính mã/tệp agent để lại.
+   * worktree nhiệm vụ so với commit gốc (gồm tệp mới chưa theo dõi, bỏ `.ccoding/`), tức là chính mã/tệp agent để lại;
+   * `final` — báo cáo tổng hợp của phòng (`<phòng>-FINAL.md`) lúc nghiệm thu: máy kiểm mục "Định nghĩa xong" và tự ghi tiêu chí đó.
    */
-  on: 'report' | 'diff';
+  on: 'report' | 'diff' | 'final';
   /** Chỉ với `on: diff` — chỉ xét tệp có đường dẫn khớp biểu thức này (không phân biệt hoa thường), vd. `\.(test|spec)\.`. */
   paths?: string;
   /**
@@ -145,14 +146,15 @@ function parseCheck(raw: unknown, file: string, i: number): BufferCheck {
     when: str('when'),
     runners: r.runners === true,
     unlessVerified: r.unlessVerified === true,
-    on: r.on === 'diff' ? 'diff' : 'report',
+    on: r.on === 'diff' || r.on === 'final' ? r.on : 'report',
     paths: str('paths'),
   };
-  if (r.on !== undefined && r.on !== 'report' && r.on !== 'diff') throw new Error(`${where}: on chỉ nhận report hoặc diff`);
+  if (r.on !== undefined && r.on !== 'report' && r.on !== 'diff' && r.on !== 'final') throw new Error(`${where}: on chỉ nhận report, diff hoặc final`);
   const kinds = [c.require, c.forbid, c.section || c.each].filter(Boolean).length;
   if (kinds !== 1) throw new Error(`${where}: cần đúng một kiểu kiểm tra — require, forbid, hoặc section + each`);
   if (!!c.section !== !!c.each) throw new Error(`${where}: section và each phải đi cùng nhau`);
-  if (c.on === 'diff' && c.section) throw new Error(`${where}: section + each chỉ dùng cho báo cáo (on: report)`);
+  if (c.on === 'diff' && c.section) throw new Error(`${where}: section + each chỉ dùng cho báo cáo (on: report hoặc final)`);
+  if (c.on === 'final' && (c.runners || c.unlessVerified)) throw new Error(`${where}: runners/unlessVerified chỉ dùng cho báo cáo hạng mục (on: report)`);
   if (c.paths && c.on !== 'diff') throw new Error(`${where}: paths chỉ dùng với on: diff`);
   for (const k of ['require', 'forbid', 'section', 'each'] as const) if (c[k]) compile(c[k]!, flags, `${where}.${k}`);
   if (c.when) compile(c.when, 'i', `${where}.when`);
@@ -406,9 +408,26 @@ const findingBase = (c: BufferCheck, now: Date) => ({ check: c.id, label: c.labe
 
 /** Kiểm tra máy của bộ đệm trên BÁO CÁO bàn giao của một hạng mục (các kiểm tra `on: report`). Tất định, không gọi model. */
 export function lintOutput(text: string, checks: BufferCheck[], target: LintTarget, now = new Date()): BufferFinding[] {
+  return lintText(text, checks, 'report', target, now);
+}
+
+/**
+ * Kiểm tra máy của bộ đệm trên BÁO CÁO TỔNG HỢP của một phòng (các kiểm tra `on: final`, vd. đủ các mục "Định nghĩa xong"). Chạy lúc
+ * nghiệm thu; `target` là tiêu đề + đề bài của nhiệm vụ. Tất định, không gọi model.
+ */
+export function lintFinal(text: string, checks: BufferCheck[], target: LintTarget, now = new Date()): BufferFinding[] {
+  return lintText(text, checks, 'final', target, now);
+}
+
+/** Các kiểm tra `on` nào áp cho mục tiêu này hôm nay (bỏ kiểm tra đang miễn, `when` không khớp…). */
+export function applicableChecks(checks: BufferCheck[], on: BufferCheck['on'], target: LintTarget, now = new Date()): BufferCheck[] {
+  return checks.filter((c) => applies(c, on, target, now));
+}
+
+function lintText(text: string, checks: BufferCheck[], on: 'report' | 'final', target: LintTarget, now: Date): BufferFinding[] {
   const out: BufferFinding[] = [];
   for (const c of checks) {
-    if (!applies(c, 'report', target, now)) continue;
+    if (!applies(c, on, target, now)) continue;
     const base = findingBase(c, now);
     if (c.require) {
       if (!new RegExp(c.require, c.flags).test(text)) out.push(base);
@@ -479,7 +498,7 @@ export function checkFixtures(b: Pick<BufferDef, 'id' | 'checks'>): string[] {
     if (!c0.fixtures) continue;
     const c: BufferCheck = { ...c0, when: undefined, runners: false, unlessVerified: false, waive: undefined };
     const hit = (sample: string) =>
-      (c.on === 'diff' ? lintDiff(fixtureDiff(sample), [c], { title: '' }) : lintOutput(sample, [c], { title: '' })).some((f) => f.check === c.id);
+      (c.on === 'diff' ? lintDiff(fixtureDiff(sample), [c], { title: '' }) : lintText(sample, [c], c.on, { title: '' }, new Date())).some((f) => f.check === c.id);
     c.fixtures!.fail.forEach((x, i) => {
       if (!hit(x)) errs.push(`Bộ đệm ${b.id}: kiểm tra ${c.id} KHÔNG bắt mẫu fail #${i + 1} (${clip(x.replace(/\s+/g, ' '), 60)})`);
     });
@@ -508,7 +527,7 @@ export function mandatoryRules(body: string): Map<number, string> {
 export function enforcementTable(list: BufferDef[], now = new Date()): string {
   const L: string[] = ['| Bộ đệm | Chỉ dẫn | Cưỡng chế bằng | Mức hôm nay | Mẫu fixture (fail/pass) | Ngoại lệ |', '|---|---|---|---|---|---|'];
   const esc = (s: string) => s.replace(/\|/g, '\\|');
-  const mech = (c: BufferCheck) => `\`${c.id}\` — regex trên ${c.on === 'diff' ? `diff${c.paths ? ` (tệp ~ \`${esc(c.paths)}\`)` : ''}` : 'báo cáo'}`;
+  const mech = (c: BufferCheck) => `\`${c.id}\` — regex trên ${c.on === 'diff' ? `diff${c.paths ? ` (tệp ~ \`${esc(c.paths)}\`)` : ''}` : c.on === 'final' ? 'báo cáo tổng hợp (nghiệm thu)' : 'báo cáo'}`;
   const sev = (c: BufferCheck) => {
     const e = effectiveSeverity(c, now);
     return e !== c.severity ? `${e} (thử, major từ ${c.majorFrom})` : e;

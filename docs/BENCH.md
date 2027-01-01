@@ -42,7 +42,8 @@
   "accept": ["node C:/Users/admin/ccoding-bench/accept/run-accept.cjs C:/Users/admin/ccoding-bench/accept/goi3d.test.js app/server/src"],
   "idle": { "quietSec": 180, "pollSec": 20, "maxWaitMin": 720 },
   "runTimeoutMin": 60,
-  "gapSec": 0
+  "gapSec": 0,
+  "quota": { "waitMin": 30, "marginMin": 2, "maxRetries": 3 }
 }
 ```
 
@@ -51,7 +52,11 @@
 - `accept`: lệnh nghiệm thu chạy trong worktree của nhiệm vụ sau khi xong (do người soạn spec viết, coi là tin cậy) — vd. chép **test ẩn** (test của lời giải thật, agent không thấy) vào repo rồi chạy. Exit 0 = đạt.
 - `idle.quietSec`: chỉ bắt đầu một lượt khi **không có nhiệm vụ thật nào** đang chạy/chờ trong ngần ấy giây liên tục; chờ quá `maxWaitMin` thì dừng (chạy tiếp bằng `resume`). Nhiệm vụ thật chen vào giữa một lượt → lượt đó ghi "chạy chồng" và không tính thời gian.
 - `runTimeoutMin`: lượt quá thời gian bị hủy, ghi hỏng.
-- `isolate` (mặc định bật): xong lượt (sau nghiệm thu) thì lưu nhánh nhiệm vụ thành `<lượt>.bundle` (`gốc..nhánh`) + `<lượt>.patch` trong thư mục bench rồi **gỡ worktree + nhánh** khỏi repo dự án — lượt sau không thấy lời giải của lượt trước qua `git log --all`/`git branch`. Xem lại: `git fetch <tệp .bundle> <nhánh>` trong repo dự án, hoặc đọc patch.
+- `quota` — **chạm hạn mức của runtime**. claude-cli báo bằng câu "You've hit your 5-hour limit · resets 5:10pm (Asia/Bangkok)" (model `<synthetic>`); từ 01/01/2027 runtime trả câu đó thành lỗi `quota` kèm giờ mở lại, nên bộ điều phối **chuyển sang tài nguyên kế tiếp** (log `runtime.error` loại quota, sổ token không ghi lượt bị chặn) hoặc **tạm dừng** nhiệm vụ tới giờ mở lại nếu hết tài nguyên (trước đó câu này bị nhận như đầu ra: lượt gọi `model: "<synthetic>"`, 0 công cụ, nhiệm vụ hỏng sau ~1 phút). Sau mỗi lượt, bench gom dấu hiệu hạn mức từ ba nguồn: lượt gọi lỗi hạn mức trong `calls` (dữ liệu cũ), dòng `runtime.error` loại quota trong `data/runs/<id>/events.jsonl` (giờ mở lại lấy từ `data.until`), và nhiệm vụ tạm dừng vì `quota` (bench **hủy** nhiệm vụ đó — chờ nhiều giờ thì số đo không so được — và lấy `pause.resumeAt`). Lượt bench có `options.runtime` mà một lượt gọi chạy trên runtime khác (chuyển tài nguyên vì hạn mức hay lỗi mạng) là **lẫn runtime**: lượt đó cũng chạy lại (không chờ nếu không chạm hạn mức). Có dấu hiệu hạn mức thì:
+  - ghi giờ mở lại vào `state.quotaUntil` = giờ đọc được từ thông báo (giờ treo tường theo múi giờ trong ngoặc, tính từ lúc lượt gọi lỗi; đã qua thì sang hôm sau) + `marginMin` (mặc định 2 phút); không đọc được giờ thì chờ `waitMin` (mặc định 30 phút). Lượt kế tiếp chờ tới giờ đó (trạng thái "chờ"); chờ quá `idle.maxWaitMin` thì dừng và gợi ý `ccoding bench resume`;
+  - nhiệm vụ **không xong** → lượt về `pending` (bỏ `taskId`, số đo, bản lưu, ghi chú), lần giao hỏng ghi vào `retries` (nhánh lưu bundle `<lượt>-hanmuc<n>` nếu có), rồi **chạy lại chính lượt đó**. Quá `maxRetries` (mặc định 3) lần chạm hạn mức liên tiếp → bench `stopped`, chạy tiếp bằng `ccoding bench resume <id>`;
+  - nhiệm vụ **vẫn xong** trên đúng runtime (dữ liệu cũ: chỉ pha CTO nghiệm thu chạm hạn mức) → giữ kết quả, số đo ghi `quota: { calls, phases }`; xong nhưng lẫn runtime khác → chạy lại như trên.
+- `isolate` (mặc định bật): xong lượt (sau nghiệm thu) thì lưu nhánh nhiệm vụ thành `<lượt>.bundle` (`gốc..nhánh`) + `<lượt>.patch` trong thư mục bench rồi **gỡ worktree + nhánh** khỏi repo dự án. Nhánh không có commit (lượt hỏng sớm) thì không tạo bundle (git từ chối bundle rỗng), ghi `archived.empty`, vẫn gỡ nếu `git status --porcelain` sạch; còn thay đổi chưa commit thì giữ worktree để xem. Trước khi gỡ, bench tháo các junction/symlink trỏ ra ngoài worktree (vd. `node_modules` nối sang thư mục dùng chung) — trên Windows `git worktree remove --force` xóa xuyên junction; tháo không được thì không gỡ worktree — lượt sau không thấy lời giải của lượt trước qua `git log --all`/`git branch`. Xem lại: `git fetch <tệp .bundle> <nhánh>` trong repo dự án, hoặc đọc patch.
 
 ### Ablation (so kiến trúc cùng ngân sách)
 
@@ -95,11 +100,14 @@ Kết quả ở `data/bench/<id>/`: `spec.json`, `state.json` (ghi sau mỗi lư
 - **Theo pha**: token quy đổi + giây gọi cộng dồn.
 - **Công cụ**: tổng, đọc/tìm (kể cả git chỉ đọc, lệnh shell chỉ đọc), ghi/sửa, lệnh khác (test/build), lỗi; **ký tự gửi lại** ≈ Σ độ dài kết quả công cụ × số lượt còn lại trong lượt gọi.
 - **Chất lượng**: hạng mục xong, review cuối duyệt, cờ "cần xem", lệnh kiểm tra của dự án sau cùng đạt, lệnh nghiệm thu đạt.
+- **Lượt hỏng vì hạ tầng** (chạm hạn mức; hoặc mọi lượt gọi lỗi với 0 công cụ) không tính vào so chất lượng: bảng tách cột "Xong/lượt hợp lệ" và "Hỏng hạ tầng", báo cáo có mục riêng liệt kê chúng và các lần giao bị chạy lại.
 
 ## Kết luận sơ bộ trong báo cáo
 
-- **Chất lượng kém hơn gốc** (ít lượt xong hơn, tỉ lệ duyệt/kiểm tra/nghiệm thu thấp hơn, nhiều "cần xem" hơn) → không đổi mặc định, dù rẻ hơn.
-- **Tốt hơn rõ**: token quy đổi giảm ≥ 10 % **và** dải min–max không chồng với gốc → có thể đổi mặc định.
+- Chỉ so trên **lượt hợp lệ** (đã bỏ lượt hỏng vì hạ tầng). Thước đo chất lượng chính là **lệnh nghiệm thu** (`accept`, test ẩn).
+- **Chất lượng kém hơn gốc** (tỉ lệ xong / lượt hợp lệ thấp hơn, tỉ lệ nghiệm thu / lệnh kiểm tra / review duyệt thấp hơn) → không đổi mặc định, dù rẻ hơn.
+- Cờ **"cần xem"** chỉ là lý do "kém hơn" khi cả hai phía đều có pha CTO nghiệm thu (`mode: agent` không có) **và** không có lệnh nghiệm thu; có lệnh nghiệm thu thì chỉ ghi chú tham khảo.
+- **Tốt hơn rõ**: token quy đổi giảm ≥ 10 % **và** dải min–max không chồng với gốc **và** mỗi bên có ≥ 2 lượt xong hợp lệ → có thể đổi mặc định. Rẻ hơn ≥ 10 % mà một bên chỉ có 0–1 lượt hợp lệ → "chưa đủ để đổi mặc định, cần thêm lượt lặp".
 - Giảm nhưng dải chồng nhau → "nằm trong biên dao động", chạy thêm lượt.
 
 Ít lượt lặp nên không dùng kiểm định thống kê; LLM dao động giữa các lượt — đọc thêm bảng từng lượt trước khi quyết.

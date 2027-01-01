@@ -44,7 +44,7 @@ import { isCheckCommand, runCheckCommand, toolsFor } from './tools/workspace.js'
 import type { Uploads } from './uploads.js';
 import type { UsageLedger } from './usage.js';
 import { ensureDir, readJsonFile, readJsonl, safeName, writeJsonAtomic, writeText } from './util/fsx.js';
-import { backCriteria, evidenceIndex, normRef } from './evidence.js';
+import { decideAcceptance, doneCriterion, evidenceIndex, normRef, projectChecksGreen } from './evidence.js';
 import { grantedServers, writeMcpConfig } from './mcp/grant.js';
 import { newTaskId, nowIso, shortId } from './util/ids.js';
 import { redact } from './util/redact.js';
@@ -1168,10 +1168,19 @@ export class Orchestrator {
       review: r.review ? `${r.review.approved ? 'Đã duyệt' : 'Chưa duyệt'} — ${r.review.summary}${r.review.issues.length ? ` (${r.review.issues.length} góp ý)` : ''}` : undefined,
     }));
     const base = { by: cto.id, at: nowIso(), sig, criteria: [], risks: [], followUps: [] };
+    // "Định nghĩa xong" của bộ đệm: kiểm tra `on: final` chạy trên báo cáo tổng hợp của từng phòng — máy quyết tiêu chí này, không phải CTO
+    const done = doneCriterion(
+      task.runs.map((r) => ({
+        file: r.finalPath ?? `${r.department}-FINAL.md`,
+        text: r.finalPath ? (store.readRunFile(task.id, r.finalPath) ?? '') : '',
+        checks: buffersFor(registry.buffers.values(), r.department).flatMap((b) => b.checks),
+      })),
+      { title: task.title, description: task.brief },
+    );
     let text = '';
     try {
       const finals = task.runs.map((r) => r.finalPath).filter((x): x is string => !!x);
-      const res = await this.call(cto, 'accept', (tools) => P.acceptPrompt(task, items, { changes: task.changes, tools, projectName: project?.name, buffers: acceptBuffers(registry, task.runs.map((r) => r.department)), finals }), {
+      const res = await this.call(cto, 'accept', (tools) => P.acceptPrompt(task, items, { changes: task.changes, tools, projectName: project?.name, buffers: acceptBuffers(registry, task.runs.map((r) => r.department)), finals, machineDone: !!done }), {
         task,
         project,
         cwd: task.workspace ?? this.workspaceFor(task, project),
@@ -1192,27 +1201,42 @@ export class Orchestrator {
       return;
     }
     const r = parseAcceptance(text);
-    // tiêu chí "Đạt" phải trỏ tới artifact máy kiểm được (lệnh đã chạy, tệp có thật, nguồn đã mở) — không thì hạ xuống "Chưa kiểm được"
-    if (r.parsed && task.options.acceptEvidence !== false) {
-      const tools = readJsonl<{ tools?: ToolCallRecord[] }>(store.callsFile(task.id)).flatMap((c) => c.tools ?? []);
-      const idx = evidenceIndex(task, store.runDir(task.id), tools, task.refChecks?.filter((x) => x.ok).map((x) => x.ref) ?? []);
-      const b = backCriteria(r.criteria, idx);
-      if (b.downgraded) {
-        r.criteria = b.criteria;
-        r.accepted = false;
-        logs.write({ level: 'warn', kind: 'accept.unbacked', msg: `${task.id}: ${b.downgraded}/${r.criteria.length} tiêu chí CTO ghi "Đạt" không có bằng chứng máy kiểm được → "Chưa kiểm được"`, taskId: task.id, projectId: task.projectId, agentId: cto.id, data: { downgraded: b.downgraded, criteria: r.criteria.length } });
+    // luật bằng mã trên kết luận CTO đề xuất (src/evidence.ts decideAcceptance): "Định nghĩa xong" do máy kiểm; tiêu chí "Đạt" phải trỏ
+    // tới artifact máy kiểm được (lệnh đã chạy, tệp có thật, nguồn đã mở) — không thì hạ "Chưa kiểm được"; lời khai thủ tục (thử đỏ)
+    // khi lệnh kiểm tra của dự án đều đạt thì vẫn "Chưa kiểm được" nhưng không đưa vào "cần xem"
+    let needsHuman = r.criteria.filter((c) => c.result !== 'pass').length;
+    let attention = r.parsed && !r.accepted;
+    const machine: string[] = [];
+    if (r.parsed) {
+      let idx: ReturnType<typeof evidenceIndex> | undefined;
+      if (task.options.acceptEvidence !== false) {
+        const tools = readJsonl<{ tools?: ToolCallRecord[] }>(store.callsFile(task.id)).flatMap((c) => c.tools ?? []);
+        idx = evidenceIndex(task, store.runDir(task.id), tools, task.refChecks?.filter((x) => x.ok).map((x) => x.ref) ?? []);
       }
+      const d = decideAcceptance({ criteria: r.criteria, claimed: !!r.claimed, idx, done, checksGreen: projectChecksGreen(task) });
+      r.criteria = d.criteria;
+      r.accepted = d.accepted;
+      needsHuman = d.needsHuman.length;
+      attention = d.attention;
+      if (d.downgraded) {
+        machine.push(`${d.downgraded} tiêu chí "Đạt" không trỏ tới lệnh đã chạy, tệp có thật hay nguồn đã mở → hạ "Chưa kiểm được"`);
+        logs.write({ level: 'warn', kind: 'accept.unbacked', msg: `${task.id}: ${d.downgraded}/${r.criteria.length} tiêu chí CTO ghi "Đạt" không có bằng chứng máy kiểm được → "Chưa kiểm được"`, taskId: task.id, projectId: task.projectId, agentId: cto.id, data: { downgraded: d.downgraded, criteria: r.criteria.length } });
+      }
+      if (done) machine.push(`Định nghĩa xong của bộ đệm: ${done.result === 'pass' ? 'Đạt' : 'Không'} — ${done.evidence}${d.replaced ? ` (thay ${d.replaced} tiêu chí CTO tự rút từ mục này)` : ''}`);
+      if (d.claims.length) machine.push(`${d.claims.length} tiêu chí chỉ có lời khai thủ tục (${d.claims.map((c) => c.name).join('; ').slice(0, 200)}) — giữ "Chưa kiểm được", lệnh kiểm tra của dự án đều đạt nên không tính "cần xem"`);
+      if (done || d.claims.length)
+        logs.write({ level: 'info', kind: 'accept.machine', msg: `${task.id}: máy kiểm nghiệm thu — định nghĩa xong ${done ? done.result : 'không có kiểm tra máy'}, ${d.claims.length} lời khai thủ tục không tính cần xem, ${d.needsHuman.length} tiêu chí cần người xem`, taskId: task.id, projectId: task.projectId, agentId: cto.id, data: { done: done?.result, replaced: d.replaced, claims: d.claims.length, needsHuman: d.needsHuman.length, accepted: d.accepted } });
     }
     // phần hiển thị: bỏ đúng khối JSON kết luận (khối cuối có accepted/criteria), giữ JSON CTO trích dẫn làm bằng chứng
-    const body = r.body || text.trim();
+    const body = `${r.body || text.trim()}${machine.length ? `\n\n## CCoding kiểm bằng máy\n${machine.map((m) => `- ${m}`).join('\n')}` : ''}`;
     const rel = 'ACCEPTANCE.md';
     writeText(path.join(store.runDir(task.id), rel), `${body}\n`);
     task.acceptance = { ...base, accepted: r.accepted, parsed: r.parsed, summary: r.summary || extractSummary(body, 240), criteria: r.criteria, risks: r.risks, followUps: r.followUps, path: rel };
     const fails = r.criteria.filter((c) => c.result !== 'pass').length;
-    logs.write({ level: r.accepted ? 'info' : 'warn', kind: 'accept.done', msg: `${task.id}: CTO ${r.accepted ? 'nghiệm thu' : r.parsed ? `chưa nghiệm thu (${fails}/${r.criteria.length} tiêu chí chưa đạt)` : 'không ghi kết luận đọc được'}`, taskId: task.id, projectId: task.projectId, agentId: cto.id, data: { accepted: r.accepted, parsed: r.parsed, criteria: r.criteria.length, fails } });
+    logs.write({ level: r.accepted ? 'info' : 'warn', kind: 'accept.done', msg: `${task.id}: CTO ${r.accepted ? 'nghiệm thu' : r.parsed ? `chưa nghiệm thu (${fails}/${r.criteria.length} tiêu chí chưa đạt)` : 'không ghi kết luận đọc được'}`, taskId: task.id, projectId: task.projectId, agentId: cto.id, data: { accepted: r.accepted, parsed: r.parsed, criteria: r.criteria.length, fails, needsHuman } });
     this.message(task, 'office', cto.id, 'acceptance', body);
-    const why = `CTO chưa nghiệm thu: ${fails ? `${fails}/${r.criteria.length} tiêu chí chưa đạt hoặc chưa kiểm được` : 'chưa có tiêu chí đạt'}`;
-    if (r.parsed && !r.accepted) {
+    const why = `CTO chưa nghiệm thu: ${needsHuman ? `${needsHuman}/${r.criteria.length} tiêu chí chưa đạt hoặc chưa kiểm được` : 'chưa có tiêu chí đạt'}`;
+    if (attention) {
       if (!task.attention) task.attention = { reason: 'acceptance', detail: why, at: nowIso() };
       // đã "cần xem" vì review/lệnh kiểm tra → ghi thêm kết luận của CTO để cảnh báo và hộp Cần bạn nói đủ
       else if (!task.attention.detail.includes('CTO chưa nghiệm thu')) task.attention.detail = `${task.attention.detail} · ${why}`;

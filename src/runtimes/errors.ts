@@ -103,7 +103,55 @@ export function parseRetryAt(headers: Headers | undefined, text: string, now = D
   if (mins) return now + Number(mins[1]) * 60_000;
   const hours = /(?:in|after|sau)\s+(\d+)\s*(?:hours?|giờ)/i.exec(text);
   if (hours) return now + Number(hours[1]) * 3_600_000;
-  return undefined;
+  return resetClockAt(text, now);
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Độ lệch (ms) giờ treo tường của múi giờ `tz` so với UTC tại thời điểm `at`; múi giờ lạ → undefined. */
+function tzOffset(tz: string | undefined, at: number): number | undefined {
+  try {
+    const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    const p = Object.fromEntries(f.formatToParts(new Date(at)).map((x) => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - Math.floor(at / 1000) * 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Giờ mở lại dạng giờ treo tường: "resets 5:10pm (Asia/Bangkok)", "resets Jan 3, 5pm (Asia/Bangkok)" — claude-cli chạm hạn mức gói.
+ * Múi giờ trong ngoặc, không có thì múi giờ máy; giờ đã qua (so với `now`) thì là ngày hôm sau. Thiếu phút và am/pm thì không đoán.
+ */
+export function resetClockAt(text: string, now = Date.now()): number | undefined {
+  const m = /\bresets?\s+(?:at\s+)?(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?(?!\d)\s*(?:\(([\w+\-/]+)\))?/i.exec(text);
+  if (!m || (!m[4] && !m[5])) return undefined;
+  let hour = Number(m[3]);
+  const minute = Number(m[4] ?? 0);
+  const ampm = m[5]?.toLowerCase().replace(/\./g, '');
+  if (hour > 23 || minute > 59 || (ampm && (hour < 1 || hour > 12))) return undefined;
+  if (ampm === 'pm' && hour < 12) hour += 12;
+  if (ampm === 'am' && hour === 12) hour = 0;
+  const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+  if (m[1] && month < 0) return undefined;
+  const tz = m[6];
+  const off = tzOffset(tz, now) ?? tzOffset(undefined, now);
+  if (off === undefined) return undefined;
+  const wall = new Date(now + off); // giờ treo tường "bây giờ" ở múi giờ đó, đọc bằng getUTC*
+  const year = wall.getUTCFullYear();
+  const at = (y: number, mo: number, d: number) => {
+    const guess = Date.UTC(y, mo, d, hour, minute) - off;
+    return Date.UTC(y, mo, d, hour, minute) - (tzOffset(tz, guess) ?? off); // chỉnh lại nếu qua mốc đổi giờ
+  };
+  let t: number;
+  if (month >= 0) {
+    t = at(year, month, Number(m[2]));
+    if (t < now - 86_400_000) t = at(year + 1, month, Number(m[2]));
+  } else {
+    t = at(year, wall.getUTCMonth(), wall.getUTCDate());
+    if (t <= now) t = at(year, wall.getUTCMonth(), wall.getUTCDate() + 1);
+  }
+  return t;
 }
 
 /** Đầu ra ngắn chỉ chứa thông báo hết hạn mức (một số proxy trả 200 kèm câu này). */

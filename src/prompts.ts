@@ -644,7 +644,7 @@ export interface AcceptInput {
  * Pha nghiệm thu (UX-4c): CTO đối chiếu đề bài với báo cáo tổng hợp, kết luận review và lệnh kiểm tra CCoding tự chạy,
  * kết luận từng tiêu chí Đạt/Không/Chưa kiểm được kèm bằng chứng. Chỉ đọc (công cụ đọc tệp trong worktree nếu có).
  */
-export function acceptPrompt(task: Task, items: AcceptInput[], opts: { changes?: string; tools?: ToolName[]; projectName?: string; buffers?: BufferDef[]; finals?: string[] } = {}): Built {
+export function acceptPrompt(task: Task, items: AcceptInput[], opts: { changes?: string; tools?: ToolName[]; projectName?: string; buffers?: BufferDef[]; finals?: string[]; machineDone?: boolean } = {}): Built {
   const per = Math.max(2500, Math.floor(24000 / Math.max(1, items.length)));
   const brief = task.brief.length > BRIEF_MAX.accept ? `${task.brief.slice(0, BRIEF_MAX.accept)}…\n_(Đã rút gọn từ ${task.brief.length.toLocaleString('vi-VN')} ký tự)_` : task.brief;
   const tools = opts.tools ?? [];
@@ -655,7 +655,8 @@ ${items.map((i) => `### ${i.department}\n${truncate(i.final || '(không có báo
 ${opts.changes ? `\n## Thay đổi trong workspace (git)\n\`\`\`\n${truncate(opts.changes, 3000)}\n\`\`\`\n` : ''}${checksBlock(task, 'synthesize').replace('Ghi kết quả các lệnh này (trước/sau) vào báo cáo như bằng chứng kiểm chứng.', 'Đây là bằng chứng chạy thật có độ tin cậy cao nhất.')}
 ${tools.length ? `\nBạn có công cụ chỉ đọc (${tools.join(', ')}) trong worktree của nhiệm vụ — đọc tệp khi cần kiểm một tiêu chí cụ thể, không đọc tràn lan.\n` : ''}
 ## Việc của bạn (CTO): NGHIỆM THU
-Rút 3–8 tiêu chí kiểm được từ đề bài (và tiêu chí của BA, mục "Định nghĩa xong" của bộ đệm nếu có), kết luận từng tiêu chí: Đạt / Không / Chưa kiểm được, kèm bằng chứng trỏ tới lệnh, tệp hoặc mục báo cáo cụ thể. Thiếu bằng chứng thì là "Chưa kiểm được", không phải Đạt.
+Rút 3–8 tiêu chí kiểm được từ đề bài (và tiêu chí của BA${opts.machineDone ? '' : ', mục "Định nghĩa xong" của bộ đệm nếu có'}), kết luận từng tiêu chí: Đạt / Không / Chưa kiểm được, kèm bằng chứng trỏ tới lệnh, tệp hoặc mục báo cáo cụ thể. Thiếu bằng chứng thì là "Chưa kiểm được", không phải Đạt.
+${opts.machineDone ? 'Mục "Định nghĩa xong" của bộ đệm (các mục bắt buộc của báo cáo tổng hợp) do CCoding kiểm bằng máy và tự thêm vào bảng — KHÔNG rút tiêu chí từ mục đó.\n' : ''}Chỉ đặt tiêu chí kiểm được trong phạm vi và ràng buộc của nhiệm vụ. Việc ràng buộc của đề bài không cho làm (vd. chạy trên cơ sở dữ liệu thật) mà chủ dự án phải tự kiểm thì ghi vào "risks", không đặt thành tiêu chí.
 **Bằng chứng của tiêu chí "Đạt" phải nêu đúng** một lệnh kiểm tra đã chạy thật và đạt (ghi nguyên lệnh, vd. \`npm test\`), một đường dẫn tệp có thật trong worktree hoặc báo cáo của phòng${opts.finals?.length ? ` (${opts.finals.map((f) => `\`${f}\``).join(', ')})` : ''}, hoặc URL/DOI đã mở bằng công cụ. CCoding tự kiểm: "Đạt" không trỏ tới thứ nào như vậy sẽ bị hạ xuống "Chưa kiểm được". Viết Markdown theo đúng "Mẫu đầu ra" của bạn (bắt đầu "## Tóm tắt"; mục "## Tiêu chí nghiệm thu" là bảng | Tiêu chí | Kết quả | Bằng chứng |). Việc tiếp theo chỉ đề xuất, không tự giao.
 
 Cuối câu trả lời thêm đúng một khối:

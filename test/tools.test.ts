@@ -116,6 +116,11 @@ test('phân loại lỗi runtime: hết hạn mức, giới hạn tốc độ, m
   assert.equal(parseRetryAt(undefined, 'usage limit reached|1761500000'), 1761500000 * 1000);
   const now = Date.now();
   assert.equal(parseRetryAt(new Headers({ 'retry-after': '120' }), '', now), now + 120_000);
+  // claude-cli: giờ treo tường theo múi giờ trong ngoặc (16:52 Bangkok → 17:10 cùng ngày; đã qua thì hôm sau)
+  const t0 = Date.parse('2027-01-01T09:52:00Z');
+  assert.equal(parseRetryAt(undefined, "You've hit your 5-hour limit · resets 5:10pm (Asia/Bangkok)", t0), Date.parse('2027-01-01T10:10:00Z'));
+  assert.equal(parseRetryAt(undefined, "You've hit your 5-hour limit · resets 5:10pm (Asia/Bangkok)", Date.parse('2027-01-01T10:30:00Z')), Date.parse('2027-01-02T10:10:00Z'));
+  assert.equal(parseRetryAt(undefined, 'rate limit resets 1 minute', t0), undefined, 'không có phút hay am/pm → không đoán giờ');
   assert.ok(looksLikeLimitMessage("You've hit your usage limit. Resets at 3pm."));
   assert.ok(!looksLikeLimitMessage('## Tóm tắt\nBáo cáo về rate limit của API...'));
 });

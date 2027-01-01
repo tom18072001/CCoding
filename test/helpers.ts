@@ -18,3 +18,22 @@ export function testApp(extra: { reviewRejectRate?: number; acceptRejectRate?: n
   });
   return Object.assign(app, { cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) });
 }
+
+/**
+ * `claude` giả trong `dir`: đọc hết stdin rồi in `lines` (stream-json). Windows: `.cmd` gọi node (như claude.cmd của npm), nơi khác:
+ * script có shebang. Trả đường dẫn lệnh để đặt vào `runtimes['claude-cli'].command`.
+ */
+export function fakeClaude(dir: string, lines: object[]): string {
+  const out = lines.map((l) => JSON.stringify(l)).join('\n');
+  const js = `process.stdin.resume();process.stdin.on('end',()=>{process.stdout.write(${JSON.stringify(out)}+'\\n');});\n`;
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(dir, 'fake-claude.js'), js);
+    const bin = path.join(dir, 'fake-claude.cmd');
+    fs.writeFileSync(bin, '@node "%~dp0fake-claude.js" %*\r\n');
+    return bin;
+  }
+  const bin = path.join(dir, 'fake-claude');
+  fs.writeFileSync(bin, `#!/usr/bin/env node\n${js}`);
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}

@@ -8,6 +8,8 @@ import type { AddressInfo } from 'node:net';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { readJsonl } from '../src/util/fsx.js';
+import { parseRetryAt } from '../src/runtimes/errors.js';
+import { fakeClaude } from './helpers.js';
 
 /** Gateway giả tương thích OpenAI: model "m-quota" luôn báo hết hạn mức, "m-ok" trả lời + gọi công cụ ghi file khi thực thi. */
 async function fakeGateway() {
@@ -255,6 +257,41 @@ test('mọi tài nguyên hết hạn mức → tạm dừng nhiệm vụ (không
     assert.equal(app.usage.all({ task: t.id }).length, 0);
   } finally {
     gw.srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('claude-cli chạm hạn mức gói (câu <synthetic> "resets 5:10pm") → nhiệm vụ tạm dừng tới giờ mở lại, không nhận câu đó làm đầu ra', async () => {
+  // 01/01/2027: câu hạn mức bị ghi như câu trả lời của agent → nhiệm vụ hỏng dồn dập thay vì tạm dừng chờ 17:10
+  const LIMIT = "You've hit your 5-hour limit · resets 5:10pm (Asia/Bangkok)";
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccoding-fo-cli-'));
+  const bin = fakeClaude(dataDir, [
+    { type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: LIMIT }], usage: { input_tokens: 0, output_tokens: 0 } } },
+    { type: 'result', subtype: 'success', is_error: true, result: LIMIT, usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {} },
+  ]);
+  const base = loadConfig();
+  const app = createApp({
+    dataDir,
+    workspacesDir: path.join(dataDir, 'workspaces'),
+    runner: 'process',
+    runtime: { ...base.runtime, default: 'claude-cli', order: ['claude-cli'] },
+    runtimes: { 'claude-cli': { command: bin } },
+    herdr: { ...base.herdr, notify: false, agentPanes: false },
+  });
+  try {
+    const t0 = Date.now();
+    const t = app.orchestrator.submit({ brief: 'Việc bất kỳ', mode: 'department', department: 'research' });
+    const r = await app.orchestrator.waitFor(t.id);
+    assert.equal(r.status, 'paused', `trạng thái ${r.status}: ${r.error ?? ''}`);
+    assert.equal(r.pause?.reason, 'quota');
+    const want = parseRetryAt(undefined, LIMIT, t0)!;
+    assert.ok(r.pause?.resumeAt && Math.abs(Date.parse(r.pause.resumeAt) - want) < 120_000, `resumeAt ${r.pause?.resumeAt} ≠ 17:10 Bangkok kế tiếp (${new Date(want).toISOString()})`);
+    assert.ok(app.orchestrator.alerts.some((a) => a.kind === 'runtime.quota'));
+    assert.equal(app.usage.all({ task: t.id }).length, 0, 'không ghi sổ token ước lượng cho lượt bị chặn');
+    const ev = readJsonl<{ kind: string; data?: { kind?: string; until?: string } }>(path.join(dataDir, 'runs', t.id, 'events.jsonl')).find((e) => e.kind === 'runtime.error');
+    assert.equal(ev?.data?.kind, 'quota', 'log runtime.error loại quota — bench đọc dòng này để chờ tới giờ mở lại');
+    assert.ok(ev?.data?.until && Math.abs(Date.parse(ev.data.until) - want) < 120_000);
+  } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
