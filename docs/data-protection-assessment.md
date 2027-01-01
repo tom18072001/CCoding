@@ -520,3 +520,19 @@ Không đổi thời hạn lưu, không thêm nhà xử lý dữ liệu DLCN. Th
 | Spec ablation | Tệp spec do người vận hành soạn; không đổi chỗ lưu (`data/bench/`). Đề bài bench phải là dữ liệu tổng hợp/công khai hoặc bản sao đã làm sạch (điều kiện của G0) |
 
 Không thêm luồng ra ngoài, không đổi thời hạn lưu. **Kết luận: ĐẠT.**
+
+## Bổ sung 01/01/2027 — G3 harness: MCP theo vai, proxy ghim công cụ, máy chủ tra bài báo
+
+**Thay đổi:** cấu hình `mcp.servers` + `mcp.grants` (mặc định **không cấp cho ai**); máy chủ dựng sẵn `papers` (OpenAlex, chỉ đọc); proxy MCP cho máy chủ ngoài (danh sách công cụ cho phép, mã băm ghim, trần kết quả); `claude-cli` nhận tệp `--mcp-config` tạm theo lượt gọi; lệnh `ccoding mcp list|pin`. Chi tiết: [MCP.md](MCP.md).
+
+| Tập dữ liệu / luồng | Dữ liệu | Nhãn nội bộ | Phân loại pháp lý | Đánh giá & biện pháp |
+|---|---|---|---|---|
+| `papers` → api.openalex.org | Từ khóa tìm kiếm do agent viết (có thể lấy từ đề bài) | Chỉ Công khai/Nội bộ | Dữ liệu khác | **Cùng luồng đã đánh giá** của công cụ `search_papers` (26/10/2026): OpenAlex, không khóa, không định danh người dùng. Mã chặn nhãn Bảo mật/Hạn chế và `tools.web: false` (test giữ). Không bật khi chưa có `grants` |
+| Máy chủ MCP ngoài (tương lai) | Tùy máy chủ | Theo `classifications` khai | Tùy máy chủ — **phải đánh giá riêng** | Không máy chủ ngoài nào được cấp khi thiếu `tools` + `pin`. **[Bắt buộc]** Trước khi thêm máy chủ ngoài vào `mcp.servers`: đánh giá bảo vệ dữ liệu riêng (nhà cung cấp, dữ liệu gửi đi, nơi xử lý; chuyển xuyên biên giới DLCN → hồ sơ đánh giá tác động), ghi vào tệp này; `classifications` không vượt quá mức đánh giá cho phép; máy chủ ghi (xóa, gửi, tạo) chỉ khai công cụ đọc trong `tools` |
+| Tệp `data/runs/<nhiệm vụ>/mcp/*.json` | Lệnh chạy máy chủ + biến môi trường khai trong cấu hình | Nội bộ | — | Trong `data/` (bị `.gitignore`). **[Bắt buộc]** Không đặt khóa API của máy chủ MCP vào `mcp.servers.*.env` trong `ccoding.config.json` (lên git); đặt trong `ccoding.local.json` — tệp tạm vẫn chứa khóa nên `data/runs/` giữ quyền như hiện tại (PRE-04) |
+| `task.mcpServers`, log `mcp.grant` | Id máy chủ, id agent, pha, nhãn | Nội bộ | — | Kiểm toán: biết nhiệm vụ nào có dữ liệu đã có thể tới máy chủ nào (DET-04, RES khi có sự cố: khoanh vùng trong 72 giờ). Ghi qua `LogStore` (chuỗi băm) |
+| Kết quả công cụ MCP | Văn bản trả về | Theo nhãn nhiệm vụ | — | Trần ký tự, bỏ ảnh/tệp nhúng; đi vào ngữ cảnh claude-cli như kết quả WebSearch — nguồn không tin cậy, agent không làm theo lệnh trong đó (chỉ dẫn an toàn đã có) |
+
+**Rủi ro còn lại:** kết quả MCP là nội dung bên ngoài có thể chứa lệnh cài cho model (prompt injection). Proxy không lọc nội dung, chỉ cắt cỡ. Biện pháp hiện có: MCP chỉ cấp công cụ đọc, hook PreToolUse vẫn chặn lệnh nguy hiểm và thao tác ngoài thư mục nhiệm vụ, kiểm tra máy trên diff và nghiệm thu có bằng chứng (G1) bắt hậu quả.
+
+**Kết luận: ĐẠT CÓ ĐIỀU KIỆN** — điều kiện: hai mục [Bắt buộc] ở trên. Trạng thái giao: `grants` rỗng; bật `papers` cho Phòng Nghiên cứu là quyết định của chủ dự án.

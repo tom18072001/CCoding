@@ -8,6 +8,8 @@ import { Herdr, type LogGroup } from './herdr.js';
 import { LogStore, verifyChain } from './logger.js';
 import { Registry } from './registry.js';
 import { appendLesson, bufferBlock, enforcementTable, lintDiff, lintOutput, routeSignals, saveLocalBuffer, SECTIONS_BY_PHASE } from './buffers.js';
+import { probeTools, serverLaunch, serverProblem, serverToolNames } from './mcp/grant.js';
+import { toolsHash } from './mcp/stdio.js';
 import { addedLines } from './git.js';
 import { RuntimeManager } from './runtimes/index.js';
 import { toRuntimeError } from './runtimes/errors.js';
@@ -56,6 +58,7 @@ ${c.bold('Log & token')}
   usage [--by agent|department|task|project|model|runtime|day|phase] [--task id] [--dept id] [--watch] [--json]
   kpi [--task id,id] [--days 7] [--dept id] [--project id] [--by agent|model] [--json]   KPI v2 từng sub-agent (chất lượng, kết quả thật, trung thực, hiệu quả, tin cậy, tuân thủ) + việc cần sửa; --by model tách theo agent × model
   baseline [--days 30] [--project id] [--bench] [--save] [--json]   Số đo nền của harness từ lịch sử (không gọi model): việc xong có kết quả máy đạt, tự khai, hồi quy, CTO, review không chạy lệnh, token theo pha, thực thi trên runtime không công cụ, cổng quyết định; --save ghi data/analysis/
+  mcp [list | pin <id>]              MCP theo vai: máy chủ được phép, ai được cấp, trạng thái; pin = khởi động máy chủ, in mã băm công cụ để ghim (docs/MCP.md)
 
 ${c.bold('Benchtest (đo trước khi đổi mặc định)')}
   bench run <spec.json> [--dry-run]         Chạy cùng đề bài với từng biến thể tùy chọn, xen kẽ, lặp; chỉ chạy khi máy rảnh
@@ -867,6 +870,49 @@ async function cmdBench(args: string[]): Promise<void> {
   throw new Error(`Lệnh bench không rõ: ${sub} (run | resume | report | ls)`);
 }
 
+async function cmdMcp(args: string[]): Promise<void> {
+  const sub = args[0] ?? 'list';
+  const mcp = config.mcp ?? { servers: {}, grants: {} };
+  if (sub === 'list' || sub === 'ls') {
+    const who = (id: string) => Object.entries(mcp.grants).filter(([, ids]) => ids.includes(id)).map(([k]) => k);
+    console.log(
+      table(
+        ['ID', 'Loại', 'Công cụ', 'Ghim', 'Nhãn', 'Cấp cho', 'Trạng thái'],
+        Object.entries(mcp.servers).map(([id, s]) => {
+          const bad = serverProblem(id, s);
+          return [
+            id,
+            s.builtin ? `dựng sẵn (${s.builtin})` : 'ngoài, qua proxy',
+            serverToolNames(id, s).map((t) => t.replace(`mcp__${id}__`, '')).join(', '),
+            s.builtin ? '—' : (s.pin ?? c.red('chưa ghim')),
+            (s.classifications ?? ['public', 'internal']).join(', '),
+            who(id).join(', ') || c.dim('không ai'),
+            bad ? c.red(bad) : (s.network ?? !!s.builtin) && config.tools.web === false ? c.yellow('tools.web tắt → không cấp') : c.green('dùng được'),
+          ];
+        }),
+      ),
+    );
+    if (!Object.keys(mcp.grants).length) console.log(c.dim('Chưa cấp máy chủ MCP cho agent nào (mcp.grants rỗng) — xem docs/MCP.md.'));
+    return;
+  }
+  if (sub === 'pin') {
+    const id = args[1];
+    const s = id ? mcp.servers[id] : undefined;
+    if (!id || !s) throw new Error(`Cú pháp: ccoding mcp pin <id> — id trong mcp.servers (${Object.keys(mcp.servers).join(', ') || 'trống'})`);
+    const tools = await probeTools(serverLaunch(s, { proxied: false }));
+    const kept = s.tools?.length ? tools.filter((t) => s.tools!.includes(t.name)) : tools;
+    console.log(`Máy chủ ${c.bold(id)}: ${tools.length} công cụ (${tools.map((t) => t.name).join(', ')})`);
+    if (s.tools?.length) {
+      const missing = s.tools.filter((t) => !tools.some((x) => x.name === t));
+      if (missing.length) console.log(c.red(`✗ Công cụ khai trong "tools" không có trên máy chủ: ${missing.join(', ')}`));
+    }
+    console.log(`Mã băm (các công cụ được phép${s.tools?.length ? '' : ' — chưa khai "tools": tính trên tất cả'}): ${c.bold(toolsHash(kept))}`);
+    console.log(c.dim(`Đọc mô tả từng công cụ trước khi ghim (mô tả đi vào ngữ cảnh agent). Rồi đặt mcp.servers.${id}.pin trong ccoding.local.json.`));
+    return;
+  }
+  throw new Error('Cú pháp: ccoding mcp [list | pin <id>]');
+}
+
 async function cmdBuffer(args: string[]): Promise<void> {
   const localDir = path.join(config.dataDir, 'buffers');
   const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, localDir);
@@ -1001,6 +1047,8 @@ async function main(): Promise<void> {
     case 'buffer':
     case 'buffers':
       return cmdBuffer(rest);
+    case 'mcp':
+      return cmdMcp(rest);
     case undefined:
     case 'help':
     case '--help':

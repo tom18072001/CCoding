@@ -45,6 +45,7 @@ import type { Uploads } from './uploads.js';
 import type { UsageLedger } from './usage.js';
 import { ensureDir, readJsonFile, readJsonl, safeName, writeJsonAtomic, writeText } from './util/fsx.js';
 import { backCriteria, evidenceIndex, normRef } from './evidence.js';
+import { grantedServers, writeMcpConfig } from './mcp/grant.js';
 import { newTaskId, nowIso, shortId } from './util/ids.js';
 import { redact } from './util/redact.js';
 import { estimateTokens } from './util/tokens.js';
@@ -1722,6 +1723,19 @@ export class Orchestrator {
     return finalText;
   }
 
+  /** MCP theo vai (G3): máy chủ được cấp cho lượt gọi → tệp --mcp-config tạm trong data/runs/<nhiệm vụ>/mcp/. */
+  private mcpFor(task: Task, agent: AgentDef, deptId: string | undefined, phase: Phase, callKey: string): RunRequest['mcp'] {
+    const { config, store } = this.d;
+    const ids = grantedServers(config.mcp, { agentId: agent.id, role: agent.role, department: deptId }, phase, task.classification, config.tools.web !== false);
+    if (!ids.length || !config.mcp) return undefined;
+    const fresh = ids.filter((id) => !task.mcpServers?.includes(id));
+    if (fresh.length) {
+      task.mcpServers = [...(task.mcpServers ?? []), ...fresh];
+      this.d.logs.write({ level: 'info', kind: 'mcp.grant', msg: `${agent.id}: cấp máy chủ MCP ${fresh.join(', ')} (pha ${phase}, nhãn ${task.classification})`, taskId: task.id, agentId: agent.id, department: deptId, data: { servers: fresh, phase } });
+    }
+    return writeMcpConfig(path.join(store.runDir(task.id), 'mcp', `${callKey}.json`), ids, config.mcp);
+  }
+
   /** Trưởng phòng lập 1–4 hạng mục khắc phục sau review cuối chưa duyệt; hạng mục cũ giữ nguyên. Trả số hạng mục thêm (0 = không lập được). */
   private async replan(task: Task, run: DeptRun, pctx: P.Ctx, base: CallCtx, lead: AgentDef, roster: AgentDef[], rosterHints: unknown[]): Promise<number> {
     const dept = base.dept!;
@@ -2998,6 +3012,7 @@ export class Orchestrator {
                 guardState: path.join(store.runDir(task.id), 'guard', `${safeName(callId)}${i ? `-r${i}` : ''}.json`),
               }
             : undefined,
+          mcp: rt.mcp ? this.mcpFor(task, agent, deptId, phase, `${safeName(callId)}${i ? `-r${i}` : ''}`) : undefined,
           redact: rt.local ? undefined : { secrets: config.dataProtection.redactSecrets, pii: piiOut },
           meta: { taskId: task.id, subtaskId: ctx.subtask?.id, department: deptId, projectId: task.projectId, callId: `${safeName(task.id)}-${callNo}${i ? `-r${i}` : ''}` },
           hints: ctx.hints,

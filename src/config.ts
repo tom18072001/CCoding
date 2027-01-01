@@ -1,3 +1,4 @@
+import type { McpConfig } from './mcp/grant.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -151,6 +152,8 @@ export interface Config {
     /** P8: số nhiệm vụ trước của cùng dự án đưa vào pha lập kế hoạch (tóm tắt, nhánh, kiểm tra, việc còn mở). Mặc định 3; 0 = tắt. */
     projectHistory?: number;
   };
+  /** MCP theo vai (docs/MCP.md): máy chủ được phép + ai được cấp. Mặc định không cấp cho ai. */
+  mcp?: McpConfig;
   /** Công cụ workspace cho agent (đọc/ghi file, chạy lệnh) — xem docs/TOOLS.md. */
   tools: {
     /** Quyền mặc định khi nhiệm vụ không thuộc dự án (workspace riêng của CCoding). */
@@ -295,6 +298,11 @@ const BUILTIN: Omit<Config, 'root'> = {
     toolTurns: { plan: 8, finalize: 4, execute: 40, review: 10, revise: 16, synthesize: 4, accept: 6 },
     toolInputBudget: { plan: 100000, finalize: 50000, execute: 800000, review: 200000, revise: 300000, synthesize: 60000, accept: 120000 },
     maxContinuations: 2,
+  },
+  mcp: {
+    // máy chủ dựng sẵn: tra bài báo OpenAlex (chỉ đọc) — bật bằng "grants": { "research": ["papers"] }
+    servers: { papers: { builtin: 'papers', network: true, classifications: ['public', 'internal'], maxResultChars: 20000 } },
+    grants: {},
   },
   tools: {
     defaultAccess: 'write',

@@ -55,7 +55,7 @@ Runtime API tương thích OpenAI có `supportsTools` (mặc định bật; Olla
 - Pha thực thi/sửa: `--tools <tools trong agent.md> --permission-mode acceptEdits` (đổi bằng `runtimes.claude-cli.permissionMode`); pha họp/định tuyến: không công cụ; pha kế hoạch/review/tổng hợp/nghiệm thu: chỉ công cụ đọc.
 - Token & chi phí **chính xác** từ sự kiện `result` (input, output, cache đọc/ghi, `total_cost_usd`).
 - Model: `opus` / `sonnet` / `haiku` dùng thẳng alias.
-- **Cô lập**: luôn có `--strict-mcp-config --setting-sources project,local` (trừ khi `runtimes.claude-cli.userSettings: true`). Cờ thứ nhất bỏ mọi MCP server không do CCoding truyền, kể cả `.mcp.json` trong repo đang làm (chế độ `-p` nạp nó không hỏi); cờ thứ hai bỏ plugin/hook/MCP cấp người dùng — đo 28/10: mỗi lượt gọi từ ~93k xuống ~7,6k token ngữ cảnh. `test/runtime-isolation.test.ts` giữ hai cờ này.
+- **Cô lập**: luôn có `--strict-mcp-config --setting-sources project,local` (trừ khi `runtimes.claude-cli.userSettings: true`). Cờ thứ nhất bỏ mọi MCP server không do CCoding truyền, kể cả `.mcp.json` trong repo đang làm (chế độ `-p` nạp nó không hỏi); cờ thứ hai bỏ plugin/hook/MCP cấp người dùng — đo 28/10: mỗi lượt gọi từ ~93k xuống ~7,6k token ngữ cảnh. `test/runtime-isolation.test.ts` giữ hai cờ này. MCP duy nhất claude-cli nhận là máy chủ CCoding cấp theo vai qua `--mcp-config` tạm ([MCP.md](MCP.md)); mặc định không cấp.
 
 ### `codex-cli` — OpenAI Codex
 - `codex exec --json --skip-git-repo-check --sandbox workspace-write|read-only [-m model] -`.

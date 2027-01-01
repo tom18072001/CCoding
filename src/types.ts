@@ -157,6 +157,8 @@ export interface RunRequest {
   maxTokens?: number;
   /** Công cụ workspace (đọc/ghi file, chạy lệnh) cho runtime API có vòng lặp tool. */
   toolPolicy?: ToolPolicy;
+  /** Máy chủ MCP CCoding cấp cho lượt gọi này (tệp --mcp-config tạm + tên công cụ `mcp__<id>__<công cụ>` được phép). */
+  mcp?: { config: string; tools: string[] };
   /** Che bí mật/PII trong kết quả công cụ trước khi gửi lại cho model (runtime bên ngoài). */
   redact?: { secrets: boolean; pii: boolean };
   meta: { taskId: string; subtaskId?: string; department: string; projectId?: string; callId: string };
@@ -205,6 +207,8 @@ export interface Runtime {
   /** Dữ liệu có ở lại trên máy (không gửi ra nhà cung cấp bên ngoài) hay không. */
   local: boolean;
   supportsTools: boolean;
+  /** Nhận máy chủ MCP do CCoding cấp theo vai (`RunRequest.mcp`) và KHÔNG tự nạp MCP nào khác (claude-cli với --strict-mcp-config). */
+  mcp?: boolean;
   available(): Promise<RuntimeAvailability>;
   run(req: RunRequest, hooks: RunHooks): Promise<RunResult>;
   /** Header giới hạn tốc độ/hạn mức nhà cung cấp trả về ở lượt gọi gần nhất, theo model (không chứa khóa). */
@@ -493,6 +497,8 @@ export interface Task {
   acceptance?: Acceptance;
   /** Kết quả CCoding tự kiểm DOI/URL trong sản phẩm Phòng Nghiên cứu (chỉ nhãn Công khai/Nội bộ) — nguồn đã kiểm là bằng chứng cho CTO. */
   refChecks?: RefCheck[];
+  /** Máy chủ MCP đã được cấp cho ít nhất một lượt gọi của nhiệm vụ (kiểm toán: dữ liệu có thể đã tới máy chủ nào). */
+  mcpServers?: string[];
   createdAt: string;
   updatedAt: string;
   startedAt?: string;

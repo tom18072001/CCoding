@@ -63,7 +63,9 @@ export function claudeArgs(cfg: RuntimeConfig, req: RunRequest, model: string): 
     // cắt đầu ra lệnh shell (kết quả công cụ bị gửi lại ở mọi lượt sau) — chỉ khi nhiệm vụ/cấu hình đặt (benchtest trước khi đổi mặc định)
     if (policy?.bashMaxOutput && policy.bashMaxOutput > 0) env.BASH_MAX_OUTPUT_LENGTH = String(Math.floor(policy.bashMaxOutput));
     // công cụ đã được CCoding cấp theo quyền dự án/pha → chạy không hỏi (chế độ -p không hỏi được); hook vẫn chặn trước
-    args.push('--allowedTools', req.tools.join(','));
+    // MCP theo vai: chỉ máy chủ CCoding cấp (tệp tạm), chỉ công cụ đã khai — --strict-mcp-config ở dưới chặn mọi nguồn MCP khác
+    if (req.mcp?.tools.length && !cfg.userSettings) args.push('--mcp-config', req.mcp.config);
+    args.push('--allowedTools', [...req.tools, ...(req.mcp?.tools.length && !cfg.userSettings ? req.mcp.tools : [])].join(','));
   } else {
     args.push('--tools', '');
   }
@@ -181,6 +183,10 @@ export class ClaudeCliRuntime implements Runtime {
   label = 'Claude Code CLI';
   local = false;
   supportsTools = true;
+  /** --strict-mcp-config (mặc định) → chỉ MCP CCoding cấp qua --mcp-config. Nạp cấu hình người dùng (userSettings) thì không nhận cấp MCP. */
+  get mcp(): boolean {
+    return !this.cfg.userSettings;
+  }
 
   constructor(private cfg: RuntimeConfig, private models: Record<string, string>) {}
 
