@@ -665,7 +665,7 @@ async function cmdHerdr(args: string[]): Promise<void> {
     if (!fs.existsSync(path.join(config.root, 'dist', 'cli.js'))) throw new Error('Chưa build — chạy `npm install` (hoặc `npm run build`) trước');
     const registry = new Registry(config.agentsDir, config.departmentsDir, config.buffersDir, path.join(config.dataDir, 'buffers'));
     const running = await serverUp();
-    const notes = await h.up([...registry.departments.values()], { startServer: !running });
+    const notes = await h.up([...registry.departments.values()], { startServer: !running, agents: [...registry.agents.values()] });
     for (const n of notes) console.log(`${c.green('✓')} ${n}`);
     for (const n of await h.upLogSpaces(logGroups(registry)).catch((e: Error) => [c.yellow(`Không dựng được space log: ${e.message}`)])) console.log(`${c.green('✓')} ${n}`);
     if (running) console.log(c.gray('Server CCoding đang chạy — giữ nguyên.'));

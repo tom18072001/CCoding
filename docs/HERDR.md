@@ -28,6 +28,17 @@ Lệnh này (idempotent — chạy lại chỉ bổ sung phần thiếu):
 3. Server chạy trong herdr ⇒ runner tự là `herdr`: lần đầu agent nhận việc, một pane mang tên agent (ví dụ `Hùng · data-engineer`) được tạo trong tab phòng của họ. Mỗi lượt làm việc chạy `ccoding agent-exec --job …` trong pane đó — bạn thấy agent đang viết gì theo thời gian thực.
 4. Agent báo trạng thái lên herdr (`pane report-agent … --state working|idle`) và token (`pane report-metadata --token in=… --token out=…`), herdr hiện trên sidebar; khi xong nhiệm vụ có thông báo.
 
+### Bố cục lưu trong `data/herdr.json` được đối chiếu theo nhãn
+
+Khi phiên herdr dừng rồi bật lại, herdr khôi phục bố cục nhưng **đánh số lại pane**, nên id trong `data/herdr.json` có thể trỏ sang pane khác. CCoding vì thế không tin id đã lưu. Mỗi lần dùng, CCoding đọc `herdr pane list` và nhận pane theo nhãn và tab:
+
+- pane `server`, pane dịch vụ (nhãn = tên dịch vụ), pane log phòng `<phòng>-log` (pane này cũng xác định tab của phòng);
+- pane agent: chỉ dùng lại khi nhãn đúng là tên ngắn của agent **và** pane nằm trong tab của phòng. Pane không nhãn (vừa tách, chưa đặt tên) hay pane đúng nhãn ở tab khác đều không được nhận. Pane mới luôn được tách từ một pane trong tab của phòng;
+- `herdr up` đối chiếu lại toàn bộ: nhận lại pane theo nhãn nếu còn, bỏ tham chiếu lệch và in ra danh sách agent bị bỏ;
+- space log nhận diện bằng nhãn workspace (`Log · …`). Khi dựng lại, CCoding đóng mọi workspace mang nhãn đó, kể cả bản herdr khôi phục dưới id mới, nên không còn bộ trùng. Workspace mang nhãn khác không bao giờ bị đóng, kể cả khi id của nó trùng id đã lưu. `herdr down` cũng chỉ đóng workspace đúng nhãn.
+
+Lưu ý: pane herdr khôi phục chỉ còn shell rỗng, lệnh cũ (log, dịch vụ) không tự chạy lại.
+
 ## Space log (cột space bên trái)
 
 `herdr up` dựng thêm 4 space chỉ để xem log (hoặc chạy riêng `node dist/cli.js herdr logs`):
