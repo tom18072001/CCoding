@@ -26,6 +26,19 @@ const CLAUDE_TOOL_NAMES: Record<string, string> = {
 };
 
 /**
+ * Công cụ MCP cùng chức năng với công cụ web của CCoding (vd. `mcp__papers__search_papers`) ghi theo tên CCoding để KPI
+ * (tra nguồn, review đã kiểm chứng) và chỉ mục bằng chứng nghiệm thu nhận ra; `via` giữ máy chủ gốc. Chỉ nhóm tra cứu —
+ * công cụ MCP tên `run_command`… KHÔNG được coi là lệnh kiểm tra đã chạy. Công cụ MCP khác giữ nguyên tên.
+ */
+const MCP_AS_CCODING = new Set(['search_papers', 'web_search', 'fetch_url']);
+
+export function recordedTool(name: string): { name: string; via?: string } {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (m) return { name: MCP_AS_CCODING.has(m[2]) ? m[2] : name, via: `mcp:${m[1]}` };
+  return { name: CLAUDE_TOOL_NAMES[name] ?? name };
+}
+
+/**
  * Tham số dòng lệnh + biến môi trường cho một lượt `claude -p` — tách riêng để test giữ được các cờ cô lập
  * (`--strict-mcp-config`, `--setting-sources`) mà không cần chạy Claude Code thật.
  */
@@ -125,7 +138,8 @@ export class ClaudeStreamParser {
             this.hooks.onActivity?.(`${block.name}${detail ? `: ${String(detail).slice(0, 60)}` : ''}`);
             // lệnh shell chỉ xem lịch sử git (log/show/diff…) ghi là git_read — không tính là "chạy lệnh"/"đọc code qua shell" trong KPI
             const gitRead = (block.name === 'Bash' || block.name === 'PowerShell') && isGitReadCommand(String(inp.command ?? ''));
-            const rec: ToolCallRecord = { name: gitRead ? 'git_read' : (CLAUDE_TOOL_NAMES[block.name] ?? String(block.name)), args: String(detail).slice(0, 400), ok: true, ms: 0, outputChars: 0 };
+            const tool = recordedTool(String(block.name));
+            const rec: ToolCallRecord = { name: gitRead ? 'git_read' : tool.name, args: String(detail).slice(0, 400), ok: true, ms: 0, outputChars: 0, ...(tool.via ? { via: tool.via } : {}) };
             this.toolCalls.push(rec);
             if (block.id) this.pending.set(String(block.id), { rec, t0: Date.now() });
           }

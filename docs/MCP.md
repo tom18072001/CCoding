@@ -58,3 +58,20 @@ claude mcp add ccoding --scope user -- node C:/Users/admin/CCoding/dist/cli.js m
 ## Vì sao hẹp như vậy
 
 Mỗi máy chủ MCP thêm định nghĩa công cụ vào **mọi** lượt gọi (CCoding đo 28/10/2026: chặn MCP cấp người dùng giảm ngữ cảnh mỗi lượt từ ~93k xuống 7,6k token), mở một luồng dữ liệu ra ngoài không qua nhãn dữ liệu, và là đường cài lệnh cho model qua mô tả công cụ hoặc kết quả trả về. Lauren Tan và người đứng đầu dự án MCP đều xếp MCP vào vòng ngoài, mở sau khi vòng trong đáng tin (báo cáo `reports/Đánh giá harness và MCP cho CCoding.md`).
+
+## Đã kiểm trên Claude Code thật (01/01/2027)
+
+Chạy `claude -p` 2.1.336 (model haiku) với đúng tham số `claudeArgs` và `runProcess` của CCoding, không qua mô phỏng:
+
+| Kiểm | Kết quả |
+|---|---|
+| `--mcp-config` + `--strict-mcp-config` với máy chủ `papers` | sự kiện init: `papers` connected, chỉ có `mcp__papers__search_papers`; gọi được, trả đúng DOI bài Lewis 2020 |
+| Máy chủ ngoài qua proxy, ghim **đúng** (`696cea0774c82d87`), `maxResultChars` 1500 | công cụ hiện và gọi được; kết quả bị cắt kèm dòng "CCoding cắt kết quả ở 1500 ký tự" |
+| Cùng máy chủ, ghim **sai** | máy chủ vẫn connected nhưng **không có công cụ nào**; model trả "KHÔNG CÓ CÔNG CỤ" |
+| `ccoding mcp serve` làm máy chủ cho Claude Code | 4 công cụ chỉ đọc; `harness_metrics` và `learning_queue` trả số liệu thật |
+| Nhiệm vụ đầu-cuối qua Orchestrator, `grants: { research: ['papers'] }` | literature-researcher (thực thi) và reviewer (review) đều gọi `search_papers`; mỗi lượt một tệp cấu hình; `refCheck` kiểm 3 DOI trong bàn giao qua doi.org — cả 3 có thật |
+
+Hai lỗi tìm ra nhờ chạy thật, đã sửa kèm test: (1) lượt gọi được ghi tên `mcp__papers__search_papers` nên KPI (tra nguồn, review đã kiểm chứng) và chỉ mục bằng chứng nghiệm thu không nhận — nay công cụ tra cứu qua MCP ghi theo tên CCoding, kèm `via: mcp:<máy chủ>`; công cụ MCP khác giữ nguyên tên (không công cụ MCP nào được tính là lệnh kiểm tra đã chạy); (2) log `mcp.grant` chỉ ghi lần đầu máy chủ được cấp cho nhiệm vụ nên reviewer nhận quyền mà không có dòng log — nay ghi một dòng cho mỗi (agent, pha, máy chủ).
+
+Cũng kiểm thật hook PostToolUse của `fastChecks` ([TOOLS.md](TOOLS.md)): Claude ghi tệp có lỗi → hook chạy lệnh, thoát 2, Claude đọc được lỗi và sửa; lần ghi sau đạt thì im lặng. Thông báo của hook không xuất hiện thành sự kiện riêng trong stream-json nên CCoding chưa đếm được số lần kiểm tra nhanh bắt lỗi.
+

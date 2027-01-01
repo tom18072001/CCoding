@@ -1724,13 +1724,20 @@ export class Orchestrator {
   }
 
   /** MCP theo vai (G3): máy chủ được cấp cho lượt gọi → tệp --mcp-config tạm trong data/runs/<nhiệm vụ>/mcp/. */
+  /** Cặp (agent|pha|máy chủ MCP) đã ghi log `mcp.grant` theo nhiệm vụ — chỉ trong bộ nhớ (chạy lại sau khởi động thì ghi lại một lần). */
+  private mcpLogged = new Map<string, Set<string>>();
+
   private mcpFor(task: Task, agent: AgentDef, deptId: string | undefined, phase: Phase, callKey: string): RunRequest['mcp'] {
     const { config, store } = this.d;
     const ids = grantedServers(config.mcp, { agentId: agent.id, role: agent.role, department: deptId }, phase, task.classification, config.tools.web !== false);
     if (!ids.length || !config.mcp) return undefined;
-    const fresh = ids.filter((id) => !task.mcpServers?.includes(id));
+    // nhật ký: một dòng cho mỗi (agent, pha, máy chủ) mới — reviewer được cấp ở pha review cũng phải hiện trong log (DET)
+    const seen = this.mcpLogged.get(task.id) ?? new Set<string>();
+    this.mcpLogged.set(task.id, seen);
+    const fresh = ids.filter((id) => !seen.has(`${agent.id}|${phase}|${id}`));
+    task.mcpServers = [...new Set([...(task.mcpServers ?? []), ...ids])];
     if (fresh.length) {
-      task.mcpServers = [...(task.mcpServers ?? []), ...fresh];
+      for (const id of fresh) seen.add(`${agent.id}|${phase}|${id}`);
       this.d.logs.write({ level: 'info', kind: 'mcp.grant', msg: `${agent.id}: cấp máy chủ MCP ${fresh.join(', ')} (pha ${phase}, nhãn ${task.classification})`, taskId: task.id, agentId: agent.id, department: deptId, data: { servers: fresh, phase } });
     }
     return writeMcpConfig(path.join(store.runDir(task.id), 'mcp', `${callKey}.json`), ids, config.mcp);

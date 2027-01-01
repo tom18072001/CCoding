@@ -12,7 +12,8 @@ import { runProxy } from '../src/mcp/proxy.js';
 import { grantedServers, probeTools, serverProblem, writeMcpConfig, type McpConfig } from '../src/mcp/grant.js';
 import { claudeArgs } from '../src/runtimes/claude-cli.js';
 import { loadConfig } from '../src/config.js';
-import type { RunRequest } from '../src/types.js';
+import { createApp } from '../src/app.js';
+import type { RunHooks, RunRequest } from '../src/types.js';
 
 /** Khách MCP giả: gửi yêu cầu, chờ đúng id trả lời. */
 function client(toServer: PassThrough, fromServer: PassThrough) {
@@ -157,5 +158,49 @@ test('claude-cli nhận tệp --mcp-config tạm + công cụ mcp__ được ph�
     assert.ok(!user.join(' ').includes('mcp__papers'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Orchestrator cấp MCP theo vai: mỗi lượt một tệp cấu hình, log mcp.grant cho từng (agent, pha) — reviewer cũng hiện trong log; pha ngoài danh sách không được cấp', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-mcp-orch-'));
+  const base = loadConfig();
+  const app = createApp({
+    dataDir,
+    workspacesDir: path.join(dataDir, 'workspaces'),
+    runner: 'process',
+    runtime: { ...base.runtime, default: 'mock', order: ['mock'] },
+    runtimes: { ...base.runtimes, mock: { minDelayMs: 1, maxDelayMs: 5, reviewRejectRate: 0, acceptRejectRate: 0 } },
+    tools: { ...base.tools, refCheck: { departments: [] } },
+    mcp: { ...base.mcp!, grants: { research: ['papers'] } },
+    herdr: { ...base.herdr, notify: false, agentPanes: false },
+  });
+  // runtime giả khai hỗ trợ MCP (như claude-cli không dùng cấu hình người dùng) và ghi lại yêu cầu từng lượt
+  const mock = app.runtimes.get('mock')!;
+  const seen: Array<{ agent: string; phase: string; tools?: string[]; config?: string }> = [];
+  const run = mock.run.bind(mock);
+  Object.assign(mock, {
+    mcp: true,
+    run: (req: RunRequest, hooks: RunHooks) => {
+      seen.push({ agent: req.agent.id, phase: req.phase, tools: req.mcp?.tools, config: req.mcp?.config });
+      return run(req, hooks);
+    },
+  });
+  try {
+    const t = app.orchestrator.submit({ brief: 'Tổng quan ngắn về RAG', mode: 'department', department: 'research', options: { discussionRounds: 0, maxRevisions: 0 } });
+    const d = await app.orchestrator.waitFor(t.id);
+    assert.deepEqual(d.mcpServers, ['papers']);
+    const granted = seen.filter((c) => c.tools?.length);
+    assert.ok(granted.some((c) => c.phase === 'execute') && granted.some((c) => c.phase === 'review'), 'thực thi và review đều được cấp');
+    assert.ok(granted.every((c) => c.tools!.join() === 'mcp__papers__search_papers'));
+    assert.ok(seen.filter((c) => c.phase === 'synthesize' || c.phase === 'accept').every((c) => !c.tools), 'pha ngoài danh sách không cấp');
+    assert.equal(new Set(granted.map((c) => c.config)).size, granted.length, 'mỗi lượt một tệp cấu hình');
+    for (const c of granted) assert.ok(fs.existsSync(c.config!));
+    const logs = app.logs.query({ task: t.id, limit: 1000 }).filter((e) => e.kind === 'mcp.grant');
+    const pairs = new Set(granted.map((c) => `${c.agent}|${c.phase}`));
+    assert.equal(logs.length, pairs.size, 'một dòng log cho mỗi (agent, pha) được cấp');
+    const reviewer = granted.find((c) => c.phase === 'review')!.agent;
+    assert.ok(logs.some((e) => e.agentId === reviewer && /pha review/.test(e.msg)), 'reviewer được cấp phải có dòng log riêng');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

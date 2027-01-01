@@ -137,6 +137,8 @@ export interface ToolCallRecord {
   ms: number;
   outputChars: number;
   error?: string;
+  /** Nguồn của công cụ khi không phải công cụ dựng sẵn — vd. `mcp:papers`. */
+  via?: string;
 }
 
 export interface RunRequest {
